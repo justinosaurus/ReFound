@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Link, NavLink, Route, Routes, useNavigate, useSearchParams } from "react-router-dom";
+import { Link, NavLink, Route, Routes, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 
 import "./features.css";
 
@@ -62,20 +62,54 @@ function ArrowIcon() {
   return <span aria-hidden="true" className="arrow">→</span>;
 }
 
+function HeaderSearch() {
+  const navigate = useNavigate();
+  const location = useLocation();
+  const [params] = useSearchParams();
+  const onBrowse = location.pathname === "/browse";
+  const urlQuery = onBrowse ? params.get("q") || "" : "";
+  const [value, setValue] = useState(urlQuery);
+
+  useEffect(() => { setValue(urlQuery); }, [urlQuery]);
+
+  function submit(event) {
+    event.preventDefault();
+    const next = new URLSearchParams();
+    if (value.trim()) next.set("q", value.trim());
+    if (onBrowse) {
+      ["type", "category"].forEach((key) => { if (params.get(key)) next.set(key, params.get(key)); });
+    }
+    const query = next.toString();
+    navigate(`/browse${query ? `?${query}` : ""}`);
+  }
+
+  return (
+    <form className="header-search" role="search" onSubmit={submit}>
+      <label className="header-search-field">
+        <span className="sr-only">Search lost and found items</span>
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
+        <input type="search" value={value} onChange={(event) => setValue(event.target.value)} placeholder="Search by item, place or category" maxLength="100" />
+      </label>
+      <button className="button button-gold" type="submit">Search</button>
+    </form>
+  );
+}
+
 function Header() {
   return (
     <header className="site-header">
       <div className="nav-wrap">
         <Link className="brand" to="/" aria-label="ReFound home">
           <span className="brand-mark">r<span>.</span></span>
-          <span>ReFound</span>
+          <span className="brand-text"><span>ReFound</span><small>ZPPSU Lost &amp; Found</small></span>
         </Link>
+        <HeaderSearch />
         <nav className="main-nav" aria-label="Main navigation">
           <NavLink to="/browse">Browse</NavLink>
           <NavLink to="/report">Report</NavLink>
-          <NavLink to="/manage">My reports</NavLink>
+          <NavLink to="/manage">My Reports</NavLink>
         </nav>
-        <Link className="nav-cta" to="/report?type=lost">Report an item <ArrowIcon /></Link>
+        <Link className="nav-cta" to="/report?type=lost">Report an Item <ArrowIcon /></Link>
       </div>
     </header>
   );
@@ -98,49 +132,59 @@ function HomePage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [claimingItem, setClaimingItem] = useState(null);
+  const [tab, setTab] = useState("all");
 
   useEffect(() => {
     let active = true;
     apiRequest("/items")
-      .then(({ items: recentItems }) => active && setItems(recentItems.slice(0, 6)))
+      .then(({ items: recentItems }) => active && setItems(recentItems.slice(0, 40)))
       .catch((requestError) => active && setError(requestError.message))
       .finally(() => active && setLoading(false));
     return () => { active = false; };
   }, []);
 
+  const counts = countByType(items);
+  const shown = items.filter((item) => tab === "all" || item.type === tab).slice(0, 6);
+
   return (
     <main className="home-page page-width">
+      <section className="campus-banner" aria-label="Campus lost and found">
+        <span className="eyebrow">Zamboanga Peninsula Polytechnic State University</span>
+        <h1>Lost Something on Campus?</h1>
+        <p>Report a Lost or Found Item, check the community board, and claim your belongings through campus staff.</p>
+      </section>
       <section className="home-actions" aria-label="Get started">
         <Link className="home-report-button" to="/report?type=lost">
           <span className="home-report-icon" aria-hidden="true">−</span>
-          <span>Report lost item</span>
+          <span>Report Lost Item</span>
         </Link>
         <Link className="home-report-button found" to="/report?type=found">
           <span className="home-report-icon" aria-hidden="true">＋</span>
-          <span>Report found item</span>
+          <span>Report Found Item</span>
         </Link>
       </section>
 
       <section className="home-feed" aria-labelledby="feed-title">
         <div className="feed-heading">
           <div>
-            <span className="eyebrow">Community board</span>
-            <h1 id="feed-title">Recent reports</h1>
+            <span className="eyebrow">Community Board</span>
+            <h2 id="feed-title">Recent Reports</h2>
           </div>
           <Link className="feed-view-all" to="/browse">View all <ArrowIcon /></Link>
         </div>
+        <ItemTabs value={tab} onChange={setTab} counts={counts} panelId="home-panel" />
         {loading ? <p className="feed-state">Loading recent reports…</p> : null}
         <ErrorMessage>{error}</ErrorMessage>
-        {!loading && !error && !items.length ? (
+        {!loading && !error && !shown.length ? (
           <div className="feed-empty">
             <span className="feed-empty-icon" aria-hidden="true">⌕</span>
-            <b>No reports yet</b>
-            <span>New lost and found reports will appear here.</span>
+            <b>No {tab === "all" ? "" : `${tab} `}reports yet</b>
+            <span>New Lost and Found reports will appear here.</span>
             <ApiStatus />
           </div>
         ) : null}
-        <div className="home-feed-list">
-          {items.map((item) => <ItemCard key={item.id} item={item} onClaim={setClaimingItem} />)}
+        <div className="home-feed-list" role="tabpanel" id="home-panel" aria-labelledby={`tab-${tab}`}>
+          {shown.map((item) => <ItemCard key={item.id} item={item} onClaim={setClaimingItem} />)}
         </div>
       </section>
       {claimingItem ? <ClaimForm item={claimingItem} onClose={() => setClaimingItem(null)} /> : null}
@@ -183,6 +227,38 @@ function SuccessToast({ message, onClose }) {
   );
 }
 
+const tabDefs = [["all", "All Items"], ["lost", "Lost Items"], ["found", "Found Items"]];
+
+function countByType(list) {
+  return {
+    all: list.length,
+    lost: list.filter((item) => item.type === "lost").length,
+    found: list.filter((item) => item.type === "found").length,
+  };
+}
+
+function ItemTabs({ value, onChange, counts, panelId }) {
+  return (
+    <div className="tab-bar" role="tablist" aria-label="Report type">
+      {tabDefs.map(([key, label]) => (
+        <button
+          key={key}
+          type="button"
+          role="tab"
+          id={`tab-${key}`}
+          aria-selected={value === key}
+          aria-controls={panelId}
+          className={`tab tab-${key}${value === key ? " active" : ""}`}
+          onClick={() => onChange(key)}
+        >
+          <span>{label}</span>
+          {counts ? <span className="tab-count">{counts[key]}</span> : null}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 function ItemCard({ item, onClaim }) {
   const [chatError, setChatError] = useState("");
   const [chatStarted, setChatStarted] = useState("");
@@ -201,64 +277,66 @@ function ItemCard({ item, onClaim }) {
       });
       setConversationId(result.conversationId);
       setChatStarted("Private chat opened. Guest access remains in this browser.");
+      await loadChat(result.conversationId);
     } catch (requestError) {
       setChatError(requestError.message);
     }
+  }
 
-    async function loadChat() {
-      if (!conversationId) return;
-      try {
-        const result = await apiRequest(`/chat/conversations/${conversationId}/messages`);
-        setMessages(result.messages);
-        setChatError("");
-      } catch (requestError) {
-        setChatError(requestError.message);
-      }
-    }
-
-    async function sendChat(event) {
-      event.preventDefault();
-      if (!conversationId || !chatMessage.trim()) return;
-      try {
-        await apiRequest(`/chat/conversations/${conversationId}/messages`, {
-          method: "POST",
-          body: JSON.stringify({ message: chatMessage }),
-        });
-        setChatMessage("");
-        await loadChat();
-      } catch (requestError) {
-        setChatError(requestError.message);
-      }
-    }
-
-    async function reportChat() {
-      if (!conversationId || !reportReason.trim()) {
-        setChatError("Enter a reason to report this chat.");
-        return;
-      }
-      try {
-        await apiRequest(`/chat/conversations/${conversationId}/report`, {
-          method: "POST",
-          body: JSON.stringify({ reason: reportReason }),
-        });
-        setChatStarted("Chat reported for staff review.");
-        setChatError("");
-      } catch (requestError) {
-        setChatError(requestError.message);
-      }
-    }
-
-    async function blockChat() {
-      if (!conversationId) return;
-      try {
-        await apiRequest(`/chat/conversations/${conversationId}/block`, { method: "POST" });
-        setChatStarted("This chat was blocked.");
-        setChatError("");
-      } catch (requestError) {
-        setChatError(requestError.message);
-      }
+  async function loadChat(id = conversationId) {
+    if (!id) return;
+    try {
+      const result = await apiRequest(`/chat/conversations/${id}/messages`);
+      setMessages(result.messages);
+      setChatError("");
+    } catch (requestError) {
+      setChatError(requestError.message);
     }
   }
+
+  async function sendChat(event) {
+    event.preventDefault();
+    if (!conversationId || !chatMessage.trim()) return;
+    try {
+      await apiRequest(`/chat/conversations/${conversationId}/messages`, {
+        method: "POST",
+        body: JSON.stringify({ message: chatMessage }),
+      });
+      setChatMessage("");
+      await loadChat();
+    } catch (requestError) {
+      setChatError(requestError.message);
+    }
+  }
+
+  async function reportChat() {
+    if (!conversationId || !reportReason.trim()) {
+      setChatError("Enter a reason to report this chat.");
+      return;
+    }
+    try {
+      await apiRequest(`/chat/conversations/${conversationId}/report`, {
+        method: "POST",
+        body: JSON.stringify({ reason: reportReason }),
+      });
+      setChatStarted("Chat reported for staff review.");
+      setChatError("");
+    } catch (requestError) {
+      setChatError(requestError.message);
+    }
+  }
+
+  async function blockChat() {
+    if (!conversationId) return;
+    try {
+      await apiRequest(`/chat/conversations/${conversationId}/block`, { method: "POST" });
+      setChatStarted("This chat was blocked.");
+      setChatError("");
+    } catch (requestError) {
+      setChatError(requestError.message);
+    }
+  }
+
 
   return (
     <article className="item-card">
@@ -280,32 +358,36 @@ function ItemCard({ item, onClaim }) {
         </p>
       ) : null}
       {item.public_name || item.public_contact ? <small>Visible to anyone who can view this listing.</small> : null}
-      <button className="button button-light item-action" type="button" onClick={startChat}>Chat privately about this item</button>
-      <p className="privacy-note">Guest chat access may be lost if browser data is cleared or you change devices. Do not share sensitive personal details.</p>
-      {conversationId ? (
-        <div className="claim-form">
-          <button className="button button-light" type="button" onClick={loadChat}>Load chat messages</button>
-          {messages.map((message) => <p key={message.id}><b>{message.sender_kind}:</b> {message.message}</p>)}
-          <form onSubmit={sendChat}>
-            <label>Message<textarea value={chatMessage} onChange={(event) => setChatMessage(event.target.value)} rows="2" maxLength="2000" /></label>
-            <button className="button button-dark" type="submit">Send</button>
-          </form>
-          <label>Report reason<input value={reportReason} onChange={(event) => setReportReason(event.target.value)} maxLength="1000" /></label>
-          <div className="claim-actions">
-            <button className="button button-light" type="button" onClick={reportChat}>Report chat</button>
-            <button className="button button-light" type="button" onClick={blockChat}>Block participant</button>
-          </div>
+      <div className="item-footer">
+        <div className="item-actions">
+          <button className="button button-light" type="button" onClick={startChat}>Chat privately</button>
+          {item.type === "found" ? (
+            <button className="button button-dark" type="button" disabled={item.status === "approved_for_pickup"} onClick={() => onClaim(item)}>
+              {item.status === "approved_for_pickup" ? "Pickup approved" : "This could be mine"}
+            </button>
+          ) : (
+            <Link className="button button-dark" to="/report?type=found">I Found This Item</Link>
+          )}
         </div>
-      ) : null}
-      <ErrorMessage>{chatError}</ErrorMessage>
-      <SuccessMessage>{chatStarted}</SuccessMessage>
-      {item.type === "found" ? (
-        <button className="button button-dark item-action" type="button" disabled={item.status === "approved_for_pickup"} onClick={() => onClaim(item)}>
-          {item.status === "approved_for_pickup" ? "Pickup already approved" : "This could be mine"}
-        </button>
-      ) : (
-        <Link className="button button-dark item-action" to="/report?type=found">I found this item</Link>
-      )}
+        <p className="chat-note">Guest chat access may be lost if browser data is cleared or you change devices. Do not share sensitive personal details.</p>
+        {conversationId ? (
+          <div className="claim-form">
+            <button className="button button-light" type="button" onClick={() => loadChat()}>Refresh messages</button>
+            {messages.map((message) => <p key={message.id}><b>{message.sender_kind}:</b> {message.message}</p>)}
+            <form onSubmit={sendChat}>
+              <label>Message<textarea value={chatMessage} onChange={(event) => setChatMessage(event.target.value)} rows="2" maxLength="2000" /></label>
+              <button className="button button-dark" type="submit">Send</button>
+            </form>
+            <label>Report reason<input value={reportReason} onChange={(event) => setReportReason(event.target.value)} maxLength="1000" /></label>
+            <div className="claim-actions">
+              <button className="button button-light" type="button" onClick={reportChat}>Report chat</button>
+              <button className="button button-light" type="button" onClick={blockChat}>Block participant</button>
+            </div>
+          </div>
+        ) : null}
+        <ErrorMessage>{chatError}</ErrorMessage>
+        <SuccessMessage>{chatStarted}</SuccessMessage>
+      </div>
     </article>
   );
 }
@@ -315,6 +397,16 @@ function ClaimForm({ item, onClose }) {
   const [success, setSuccess] = useState("");
   const [toastMessage, setToastMessage] = useState("");
   const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    const onKey = (event) => { if (event.key === "Escape") onClose(); };
+    window.addEventListener("keydown", onKey);
+    document.body.style.overflow = "hidden";
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      document.body.style.overflow = "";
+    };
+  }, [onClose]);
 
   async function submitClaim(event) {
     event.preventDefault();
@@ -344,27 +436,31 @@ function ClaimForm({ item, onClose }) {
 
   return (
     <>
-      <form className="claim-form" onSubmit={submitClaim}>
+      <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+      <form className="claim-form modal-panel" role="dialog" aria-modal="true" aria-label={`Claim ${item.title}`} onSubmit={submitClaim}>
         <div className="form-section-heading">
           <div><b>Send a claim for {item.title}</b><span>Your claim is reviewed privately by campus staff.</span></div>
           <button className="icon-button" type="button" onClick={onClose} aria-label="Close claim form">×</button>
         </div>
-        <label>Your name<input name="claimantName" required maxLength="100" /></label>
+        <label>Your name<input name="claimantName" required maxLength="100" autoFocus /></label>
         <label>Email address<input name="claimantEmail" type="email" required maxLength="254" /></label>
         <label>How can you identify this item?<textarea name="message" rows="3" required maxLength="2000" /></label>
         <ErrorMessage>{error}</ErrorMessage>
         <SuccessMessage>{success}</SuccessMessage>
         <button className="button button-dark" type="submit" disabled={saving}>{saving ? "Sending…" : "Send claim"}</button>
       </form>
+      </div>
       <SuccessToast message={toastMessage} onClose={setToastMessage} />
     </>
   );
 }
 
 function BrowsePage() {
-  const [type, setType] = useState("all");
-  const [search, setSearch] = useState("");
-  const [submittedSearch, setSubmittedSearch] = useState("");
+  const [params, setParams] = useSearchParams();
+  const type = ["lost", "found"].includes(params.get("type")) ? params.get("type") : "all";
+  const query = (params.get("q") || "").trim();
+  const category = categories.includes(params.get("category")) ? params.get("category") : "all";
+  const [sort, setSort] = useState("newest");
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -374,51 +470,80 @@ function BrowsePage() {
     let active = true;
     setLoading(true);
     setError("");
-    const params = new URLSearchParams();
-    if (type !== "all") params.set("type", type);
-    if (submittedSearch.trim()) params.set("q", submittedSearch.trim());
-    apiRequest(`/items?${params}`)
+    const search = new URLSearchParams();
+    if (query) search.set("q", query);
+    apiRequest(`/items?${search}`)
       .then(({ items: results }) => active && setItems(results))
       .catch((requestError) => active && setError(requestError.message))
       .finally(() => active && setLoading(false));
     return () => { active = false; };
-  }, [type, submittedSearch]);
+  }, [query]);
 
-  function submitSearch(event) {
-    event.preventDefault();
-    setSubmittedSearch(search);
+  function setParam(key, value) {
+    const next = new URLSearchParams(params);
+    if (!value || value === "all") next.delete(key);
+    else next.set(key, value);
+    setParams(next, { replace: true });
   }
+
+  const counts = countByType(items);
+  const visible = items
+    .filter((item) => (type === "all" || item.type === type) && (category === "all" || item.category === category))
+    .sort((first, second) => {
+      const diff = new Date(second.event_date) - new Date(first.event_date);
+      return sort === "newest" ? diff : -diff;
+    });
+  const filtered = Boolean(query) || category !== "all";
+  const typeLabel = type === "all" ? "" : `${type} `;
 
   return (
     <main className="feature-page page-width">
-      <PageIntro label="Browse reports" description="Search open lost and found reports. Reporter contact details are private.">
+      <PageIntro label="Browse reports" description="Use the search bar at the top, then switch tabs to see lost or found items. Reporter contact details are private.">
         Browse lost<br />and found items
       </PageIntro>
-      <form className="browse-toolbar" onSubmit={submitSearch}>
-        <label className="search-field">
-          <span className="sr-only">Search reports</span>
-          <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search by item or place" maxLength="100" />
-        </label>
-        <label>
-          <span className="sr-only">Report type</span>
-          <select value={type} onChange={(event) => setType(event.target.value)}>
-            <option value="all">Lost &amp; found</option>
-            <option value="found">Found items</option>
-            <option value="lost">Lost items</option>
+
+      <ItemTabs value={type} onChange={(next) => setParam("type", next)} counts={counts} panelId="items-panel" />
+
+      <div className="filter-row">
+        <div className="chip-row" role="group" aria-label="Filter by category">
+          {["all", ...categories].map((name) => (
+            <button key={name} type="button" className={`chip${category === name ? " active" : ""}`} aria-pressed={category === name} onClick={() => setParam("category", name)}>
+              {name === "all" ? "All categories" : name}
+            </button>
+          ))}
+        </div>
+        <label className="sort-field">
+          <span>Sort</span>
+          <select value={sort} onChange={(event) => setSort(event.target.value)}>
+            <option value="newest">Newest first</option>
+            <option value="oldest">Oldest first</option>
           </select>
         </label>
-        <button className="button button-dark" type="submit">Search</button>
-      </form>
+      </div>
+
+      <div className="results-bar" aria-live="polite">
+        <span>
+          {loading ? "Loading reports…" : `${visible.length} ${typeLabel}${visible.length === 1 ? "report" : "reports"}`}
+          {query ? <> for “<b>{query}</b>”</> : null}
+          {category !== "all" ? <> in <b>{category}</b></> : null}
+        </span>
+        {filtered ? (
+          <button className="text-button" type="button" onClick={() => setParams(type === "all" ? {} : { type }, { replace: true })}>Clear search &amp; filters</button>
+        ) : null}
+      </div>
+
       <ErrorMessage>{error}</ErrorMessage>
-      {loading ? <p className="empty-state">Loading reports…</p> : null}
-      {!loading && !error && !items.length ? (
-        <div className="empty-state">
-          <b>No open reports found.</b><span>Try another search or post an item.</span>
-          <Link className="text-link" to="/report">Report an item <ArrowIcon /></Link>
+      <div role="tabpanel" id="items-panel" aria-labelledby={`tab-${type}`}>
+        {!loading && !error && !visible.length ? (
+          <div className="empty-state">
+            <b>No {typeLabel}reports found.</b>
+            <span>{filtered ? "Try a different search or clear the filters." : "Nothing has been posted here yet."}</span>
+            <Link className="text-link" to={type === "found" ? "/report?type=found" : "/report?type=lost"}>Report an Item <ArrowIcon /></Link>
+          </div>
+        ) : null}
+        <div className="item-grid">
+          {visible.map((item) => <ItemCard key={item.id} item={item} onClaim={setClaimingItem} />)}
         </div>
-      ) : null}
-      <div className="item-grid">
-        {items.map((item) => <ItemCard key={item.id} item={item} onClaim={setClaimingItem} />)}
       </div>
       {claimingItem ? <ClaimForm item={claimingItem} onClose={() => setClaimingItem(null)} /> : null}
     </main>
@@ -628,7 +753,7 @@ function ReportPage() {
   return (
     <main className="feature-page page-width">
       <PageIntro label="Create a report" description="Add item details and private contact information.">
-        Report a lost<br />or found item
+        Report a Lost<br />or Found Item
       </PageIntro>
       <form className="feature-form report-form" onSubmit={submitReport}>
         <div className="form-grid">
@@ -642,7 +767,7 @@ function ReportPage() {
                 onClick={() => setType("lost")}
               >
                 <span aria-hidden="true">−</span>
-                I lost an item
+                Lost an Item
               </button>
               <button
                 className={`report-type-button${type === "found" ? " selected" : ""}`}
@@ -651,7 +776,7 @@ function ReportPage() {
                 onClick={() => setType("found")}
               >
                 <span aria-hidden="true">＋</span>
-                I found an item
+                Found an Item
               </button>
             </div>
           </fieldset>
@@ -698,7 +823,7 @@ function ReportPage() {
         </div>
         <p className="privacy-note">The first name and email above are private. Public display name/contact information is visible to anyone who can view this listing. If it is empty, visitors can use private item chat.</p>
         <ErrorMessage>{error}</ErrorMessage>
-        <button className="button button-dark" type="submit" disabled={saving}>{saving ? "Publishing…" : "Publish report"} <ArrowIcon /></button>
+        <button className="button button-dark" type="submit" disabled={saving}>{saving ? "Publishing…" : "Publish Report"} <ArrowIcon /></button>
       </form>
       {created ? (
         <section className="result-panel" aria-live="polite">
@@ -779,14 +904,14 @@ function ManagePage() {
 
   return (
     <main className="feature-page page-width">
-      <PageIntro label="Manage reports" description="View reports and claims. Campus staff handle verification, claim decisions, and item status.">Your reports</PageIntro>
+      <PageIntro label="Manage reports" description="View reports and claims. Campus staff handle verification, claim decisions, and item status.">Your Reports</PageIntro>
       <p className="privacy-note">Reports are available in the browser where they were created. Keep this device secure.</p>
       <ErrorMessage>{error}</ErrorMessage>
       {loading ? <p className="empty-state">Loading your reports…</p> : null}
       {!loading && !reports.length ? (
         <div className="empty-state">
           <b>No saved reports in this browser.</b><span>Publish a report here to manage claims and status.</span>
-          <Link className="text-link" to="/report">Report an item <ArrowIcon /></Link>
+          <Link className="text-link" to="/report">Report an Item <ArrowIcon /></Link>
         </div>
       ) : null}
       <div className="managed-list">
@@ -803,8 +928,19 @@ function staffRequest(path, token, options = {}) {
   });
 }
 
+function EyeIcon({ off }) {
+  return (
+    <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z" />
+      <circle cx="12" cy="12" r="3" />
+      {off ? <path d="m3 3 18 18" /> : null}
+    </svg>
+  );
+}
+
 function StaffLoginPage() {
   const navigate = useNavigate();
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
 
@@ -830,11 +966,25 @@ function StaffLoginPage() {
   return (
     <main className="feature-page page-width">
       <PageIntro label="Campus staff" description="Sign in to receive, verify, and manage found items and claims.">
-        Staff login
+        Staff Login
       </PageIntro>
       <form className="feature-form staff-login-form" onSubmit={submitLogin}>
-        <label>Username or email<input name="username" required autoComplete="username" maxLength="254" /></label>
-        <label>Password<input name="password" type="password" required autoComplete="current-password" maxLength="256" /></label>
+        <label>Username or Email<input name="username" required autoComplete="username" maxLength="254" /></label>
+        <label>Password
+          <span className="password-field">
+            <input name="password" type={showPassword ? "text" : "password"} required autoComplete="current-password" maxLength="256" />
+            <button
+              className="password-toggle"
+              type="button"
+              onClick={() => setShowPassword((visible) => !visible)}
+              aria-label={showPassword ? "Hide password" : "Show password"}
+              aria-pressed={showPassword}
+              title={showPassword ? "Hide password" : "Show password"}
+            >
+              <EyeIcon off={showPassword} />
+            </button>
+          </span>
+        </label>
         <ErrorMessage>{error}</ErrorMessage>
         <button className="button button-dark" type="submit" disabled={saving}>{saving ? "Signing in…" : "Sign in"}</button>
       </form>
@@ -1051,7 +1201,7 @@ function ScrollButtons() {
 }
 
 function Footer() {
-  return <footer className="site-footer"><div className="page-width footer-inner"><Link className="brand" to="/"><span className="brand-mark">r<span>.</span></span><span>ReFound</span></Link><span>Lost and found reports</span></div></footer>;
+  return <footer className="site-footer"><div className="page-width footer-inner"><Link className="brand" to="/"><span className="brand-mark">r<span>.</span></span><span>ReFound</span></Link><span className="footer-meta">Zamboanga Peninsula Polytechnic State University · Lost and found · <Link className="footer-link" to="/staff/login">Staff login</Link></span></div></footer>;
 }
 
 function NotFoundPage() {
