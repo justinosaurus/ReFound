@@ -24,6 +24,9 @@ async function initializeDatabase() {
   if (!itemColumnNames.has("photo_url")) {
     await pool.query("ALTER TABLE items ADD COLUMN photo_url VARCHAR(255) NULL");
   }
+  if (!itemColumnNames.has("owner_uid")) {
+    await pool.query("ALTER TABLE items ADD COLUMN owner_uid VARCHAR(128) NULL, ADD KEY idx_items_owner_uid (owner_uid)");
+  }
   if (!itemColumnNames.has("status_before_resolved")) {
     await pool.query(
       `ALTER TABLE items ADD COLUMN status_before_resolved ENUM(

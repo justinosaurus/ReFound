@@ -1,8 +1,10 @@
-const crypto = require("node:crypto");
 const express = require("express");
 const pool = require("../config/db");
+const { optionalFirebaseUser, requireFirebaseUser } = require("../lib/firebaseAuth");
+const { canManageItem } = require("../lib/managementAuthorization");
 
 const router = express.Router();
+router.use(optionalFirebaseUser);
 
 function asyncHandler(handler) {
   return (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
@@ -14,16 +16,20 @@ function parseId(value) {
   return Number.isSafeInteger(id) ? id : null;
 }
 
-async function findManagedItem(id, token) {
-  if (typeof token !== "string" || token.length !== 43) return null;
-  const tokenHash = crypto.createHash("sha256").update(token).digest("hex");
+async function findManagedItem(id, token, req) {
   const [items] = await pool.execute(
     `SELECT id, type, title, description, category, location, event_date, status, storage_location, photo_url,
-            contact_name, contact_email, public_name, public_contact, moderation_status, moderation_reason, created_at
-     FROM items WHERE id = ? AND management_token_hash = ?`,
-    [id, tokenHash],
+            contact_name, contact_email, public_name, public_contact, moderation_status, moderation_reason, created_at,
+            owner_uid, management_token_hash
+     FROM items WHERE id = ?`,
+    [id],
   );
-  return items[0] || null;
+  const item = items[0];
+  if (!item) return null;
+  if (!canManageItem(item, req.firebaseUser, token)) return null;
+  delete item.owner_uid;
+  delete item.management_token_hash;
+  return item;
 }
 
 function invalid(message) {
@@ -48,7 +54,7 @@ function validDate(value) {
 router.patch("/:id/edit", asyncHandler(async (req, res) => {
   const id = parseId(req.params.id);
   if (!id) throw invalid("Item ID is invalid.");
-  const item = await findManagedItem(id, req.get("x-management-token"));
+  const item = await findManagedItem(id, req.get("x-management-token"), req);
   if (!item) return res.status(404).json({ error: "Managed item not found." });
   if (!req.body || typeof req.body !== "object" || Array.isArray(req.body)) throw invalid("Request body must be a JSON object.");
   const title = requiredText(req.body.title, "Title", 120);
@@ -70,7 +76,7 @@ router.patch("/:id/edit", asyncHandler(async (req, res) => {
 router.patch("/:id/resolve", asyncHandler(async (req, res) => {
   const id = parseId(req.params.id);
   if (!id) throw invalid("Item ID is invalid.");
-  const item = await findManagedItem(id, req.get("x-management-token"));
+  const item = await findManagedItem(id, req.get("x-management-token"), req);
   if (!item) return res.status(404).json({ error: "Managed item not found." });
   await pool.execute(
     "UPDATE items SET status = 'resolved', status_before_resolved = status WHERE id = ?",
@@ -82,16 +88,38 @@ router.patch("/:id/resolve", asyncHandler(async (req, res) => {
 router.patch("/:id/remove", asyncHandler(async (req, res) => {
   const id = parseId(req.params.id);
   if (!id) throw invalid("Item ID is invalid.");
-  const item = await findManagedItem(id, req.get("x-management-token"));
+  const item = await findManagedItem(id, req.get("x-management-token"), req);
   if (!item) return res.status(404).json({ error: "Managed item not found." });
   await pool.execute("UPDATE items SET moderation_status = 'removed' WHERE id = ?", [id]);
   res.json({ item: { id, moderation_status: "removed" } });
 }));
 
+router.get("/owned", requireFirebaseUser, asyncHandler(async (req, res) => {
+  const [items] = await pool.execute(
+    `SELECT id, type, title, description, category, location, event_date, status, storage_location, photo_url,
+            contact_name, contact_email, public_name, public_contact, moderation_status, moderation_reason, created_at
+     FROM items WHERE owner_uid = ? ORDER BY created_at DESC LIMIT 300`,
+    [req.firebaseUser.uid],
+  );
+  const ids = items.map((item) => item.id);
+  let claims = [];
+  if (ids.length) {
+    const placeholders = ids.map(() => "?").join(", ");
+    [claims] = await pool.execute(
+      `SELECT id, item_id, claimant_name, claimant_email, message, status, created_at
+       FROM claims WHERE item_id IN (${placeholders}) ORDER BY created_at DESC`,
+      ids,
+    );
+  }
+  const claimsByItem = new Map(items.map((item) => [String(item.id), []]));
+  for (const claim of claims) claimsByItem.get(String(claim.item_id))?.push(claim);
+  res.json({ items: items.map((item) => ({ item, claims: claimsByItem.get(String(item.id)) })) });
+}));
+
 router.get("/:id", asyncHandler(async (req, res) => {
   const id = parseId(req.params.id);
   if (!id) throw invalid("Item ID is invalid.");
-  const item = await findManagedItem(id, req.get("x-management-token"));
+  const item = await findManagedItem(id, req.get("x-management-token"), req);
   if (!item) return res.status(404).json({ error: "Managed item not found." });
 
   const [claims] = await pool.execute(

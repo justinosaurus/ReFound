@@ -8,6 +8,7 @@ CREATE TABLE IF NOT EXISTS items (
   event_date DATE NOT NULL,
   contact_name VARCHAR(100) NOT NULL,
   contact_email VARCHAR(254) NOT NULL,
+  owner_uid VARCHAR(128) NULL,
   photo_url VARCHAR(255) NULL,
   management_token_hash CHAR(64) NOT NULL,
   public_name VARCHAR(100) NOT NULL DEFAULT '',
@@ -35,7 +36,8 @@ CREATE TABLE IF NOT EXISTS items (
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
   KEY idx_items_status_type_date (status, type, event_date),
-  KEY idx_items_category (category)
+  KEY idx_items_category (category),
+  KEY idx_items_owner_uid (owner_uid)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS listing_revisions (

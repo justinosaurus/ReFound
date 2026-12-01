@@ -26,8 +26,13 @@ ReFound is a mobile-first lost-and-found app built with React, Express, and MySQ
 
 1. Copy `server/.env.example` to `server/.env` and configure the MySQL connection.
 2. Set `STAFF_USERNAME` and a unique `STAFF_PASSWORD` (at least 12 characters) in `server/.env` for the initial staff account. The server stores a scrypt password hash. The account is created only if that username does not already exist.
-3. Copy `client/.env.example` to `client/.env` if the API is not at `http://localhost:5000/api`.
-4. Create the database once. Replace `refound` and `root` if your server environment uses different values:
+3. Copy `client/.env.example` to `client/.env` and set the Firebase web app config values. Set `VITE_API_URL` only when the API is not at `http://localhost:5000/api`.
+4. Configure Firebase Authentication:
+   - In Firebase Console, enable **Email/Password** and **Email link (passwordless sign-in)**.
+   - Add `localhost` under **Authentication → Settings → Authorized domains** for local testing.
+   - Set `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`, `VITE_FIREBASE_PROJECT_ID`, and `VITE_FIREBASE_APP_ID` in `client/.env` or `client/.env.local` from the Firebase web app config. `VITE_FIREBASE_MESSAGING_SENDER_ID` is optional for authentication.
+   - Set `FIREBASE_PROJECT_ID=refound-b50e6` in `server/.env`. The API verifies Firebase ID tokens; it does not need a service-account key for this verification flow.
+5. Create the database once. Replace `refound` and `root` if your server environment uses different values:
 
 ```powershell
 mysql -u root -p -e "CREATE DATABASE IF NOT EXISTS refound CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
@@ -41,7 +46,7 @@ mysql -u root -p -e "ALTER DATABASE refound CHARACTER SET utf8mb4 COLLATE utf8mb
 
 The server creates the required tables from `server/src/db/schema.sql` before it starts. The configured database user needs permission to create tables.
 
-5. Install dependencies and run each app in its own terminal:
+6. Install dependencies and run each app in its own terminal:
 
 ```powershell
 cd server
@@ -61,6 +66,8 @@ Vite prints the frontend address, usually `http://localhost:5173`. The API runs 
 
 - Create lost or found reports with private contact details and an optional JPG, PNG, or WebP photo (up to 5 MB), uploaded or captured with the device camera.
 - Browse and search open items by type and keywords.
+- Create an account with email/password or passwordless email link. Posting requires a signed-in Firebase account; public browsing and guest chat remain available without signing in.
+- Manage account-owned reports from any device while signed in. Existing reports created with a management key remain manageable with that key.
 - View up to five possible opposite-type matches based on category, location, and description.
 - Send a private claim with contact details and identifying information.
 - Staff-approved found reports are listed as **With finder**; staff-approved lost reports are listed as **Lost report**.
@@ -71,16 +78,17 @@ Vite prints the frontend address, usually `http://localhost:5173`. The API runs 
 - Staff receive found items into a recorded storage location, verify them, approve or reject claims, and mark approved returns resolved.
 - Staff can reopen resolved cases. Reporter management access is read-only; only staff can change workflow states or decide claims.
 
-There is no email delivery. A random management key is created when a report is submitted and saved in that browser. Keep that browser's storage to view the report and its claims. If browser storage is unavailable, the key is shown once; save it privately. Reporter and claimant contact details are not public. Staff login sessions expire after eight hours and are cleared when the API restarts.
+Firebase sends passwordless sign-in links by email. The app does not send email notifications for claims or chats. Reporter and claimant contact details are not public. Staff login sessions expire after eight hours and are cleared when the API restarts.
 
 ## API
 
 - `GET /api/health` — API process health; does not test MySQL.
 - `GET /api/items` — list open items; optional `type=lost|found`, `q=search`, and `category`.
-- `POST /api/items` — create a report as JSON or multipart form data, optionally including one `photo` file (JPG, PNG, or WebP, up to 5 MB); returns the public item and one-time management key.
+- `POST /api/items` — create a report as JSON or multipart form data, optionally including one `photo` file (JPG, PNG, or WebP, up to 5 MB); requires a Firebase ID token and returns the public item.
+- `GET /api/manage/owned` — list reports owned by the signed-in Firebase account; requires a Firebase ID token.
 - `GET /api/items/:id/matches` — return possible opposite-type matches.
 - `POST /api/items/:id/claims` — submit a claim for an active report, including a found item still with its finder.
-- `GET /api/manage/:id` — get a managed item and its claims; requires `X-Management-Token`.
+- `GET /api/manage/:id` — get a managed item and its claims; requires the owner’s Firebase ID token for account-owned reports or `X-Management-Token` for legacy reports.
 - `POST /api/staff/auth/login`, `GET /api/staff/auth/session`, `POST /api/staff/auth/logout` — staff session lifecycle.
 - `GET /api/staff/items?status=active|all|<status>` — staff dashboard and private report/claim details; requires a staff bearer token.
 - `PATCH /api/staff/items/:id/receive` — receive a found item and record its storage location.
@@ -90,7 +98,7 @@ There is no email delivery. A random management key is created when a report is 
 
 The item lifecycle is enforced by the API: found reports start `with_finder`, only staff can receive and verify them, claim approval requires verification, and resolution requires an approved pickup. Lost reports use `lost_reported` and cannot be processed as found-item custody cases.
 
-The client uses `VITE_API_URL` when set; otherwise it uses the same-origin `/api` path (proxied to the local API by Vite during development). Set `VITE_API_URL` to a full API URL when deploying the client separately from the API. The server reads `PORT`, `FRONTEND_URL`, database settings, and initial staff credentials from `server/.env`. Never commit `.env` files. Existing database installations are migrated on server startup.
+The client uses `VITE_API_URL` when set; otherwise it uses the same-origin `/api` path (proxied to the local API by Vite during development). Set `VITE_API_URL` to a full API URL when deploying the client separately from the API. Firebase web config belongs in client environment variables; it is public client configuration, not a server credential. The server reads `PORT`, `FRONTEND_URL`, `FIREBASE_PROJECT_ID`, database settings, and initial staff credentials from `server/.env`. Never commit `.env` files. Existing database installations are migrated on server startup.
 
 ## Verify
 

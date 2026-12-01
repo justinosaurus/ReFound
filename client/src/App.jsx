@@ -1,11 +1,15 @@
 import { useEffect, useRef, useState } from "react";
-import { Link, NavLink, Route, Routes, useLocation, useNavigate, useSearchParams } from "react-router-dom";
+import { createUserWithEmailAndPassword, isSignInWithEmailLink, sendSignInLinkToEmail, signInWithEmailAndPassword, signInWithEmailLink, signOut } from "firebase/auth";
+import { Link, Navigate, NavLink, Route, Routes, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 
+import { useAuth } from "./auth/AuthContext.jsx";
+import { auth, firebaseAuthorizationHeader } from "./firebase.js";
 import "./features.css";
 
 const apiUrl = (import.meta.env.VITE_API_URL || "/api").replace(/\/$/, "");
 const managedItemsKey = "refound-managed-items";
 const staffTokenKey = "refound-staff-token";
+const emailLinkStorageKey = "refound-email-link";
 const categories = ["Accessories", "Bags", "Clothing", "Electronics", "Keys", "Other"];
 const maxPhotoSize = 5 * 1024 * 1024;
 const photoTypes = ["image/jpeg", "image/png", "image/webp"];
@@ -29,11 +33,13 @@ function todayDate() {
 }
 
 async function apiRequest(path, options = {}) {
+  const firebaseHeaders = await firebaseAuthorizationHeader();
   const response = await fetch(`${apiUrl}${path}`, {
     ...options,
     credentials: "include",
     headers: {
       ...(options.body && !(options.body instanceof FormData) ? { "Content-Type": "application/json" } : {}),
+      ...firebaseHeaders,
       ...options.headers,
     },
   });
@@ -96,6 +102,18 @@ function HeaderSearch() {
 }
 
 function Header() {
+  const { user } = useAuth();
+  const [authError, setAuthError] = useState("");
+
+  async function handleSignOut() {
+    setAuthError("");
+    try {
+      await signOut(auth);
+    } catch (error) {
+      setAuthError(error.message || "Could not sign out.");
+    }
+  }
+
   return (
     <header className="site-header">
       <div className="nav-wrap">
@@ -108,9 +126,11 @@ function Header() {
           <NavLink to="/browse">Browse</NavLink>
           <NavLink to="/report">Report</NavLink>
           <NavLink to="/manage">My Reports</NavLink>
+          {user ? <button className="text-button" type="button" onClick={handleSignOut}>Sign out</button> : <NavLink to="/sign-in">Sign in</NavLink>}
         </nav>
         <Link className="nav-cta" to="/report?type=lost">Report an Item <ArrowIcon /></Link>
       </div>
+      {authError ? <p className="form-message error-message page-width" role="alert">{authError}</p> : null}
     </header>
   );
 }
@@ -208,6 +228,192 @@ function ErrorMessage({ children, className = "", id }) {
 
 function SuccessMessage({ children }) {
   return children ? <p className="form-message success-message" role="status">{children}</p> : null;
+}
+
+function authErrorMessage(error) {
+  const messages = {
+    "auth/email-already-in-use": "An account already uses this email. Sign in instead.",
+    "auth/invalid-credential": "The email or password is incorrect.",
+    "auth/invalid-email": "Enter a valid email address.",
+    "auth/operation-not-allowed": "This sign-in method is not enabled in Firebase Authentication.",
+    "auth/weak-password": "Choose a stronger password.",
+    "auth/unauthorized-domain": "This website domain is not authorized in Firebase Authentication.",
+  };
+  return messages[error.code] || error.message || "Authentication failed. Please try again.";
+}
+
+function authDestination(from) {
+  if (typeof from === "string" && from.startsWith("/") && !from.startsWith("//")) return from;
+  if (!from || typeof from.pathname !== "string") return "/report";
+  const destination = `${from.pathname}${from.search || ""}${from.hash || ""}`;
+  return destination.startsWith("/") && !destination.startsWith("//") ? destination : "/report";
+}
+
+function SignInPage() {
+  const { user, configured, loading, error: stateError } = useAuth();
+  const location = useLocation();
+  const navigate = useNavigate();
+  const [method, setMethod] = useState("password");
+  const [creatingAccount, setCreatingAccount] = useState(false);
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
+  const destination = authDestination(location.state?.from);
+
+  useEffect(() => {
+    if (!loading && user) navigate(destination, { replace: true });
+  }, [destination, loading, navigate, user]);
+
+  async function submitPassword(event) {
+    event.preventDefault();
+    setError("");
+    setMessage("");
+    try {
+      if (creatingAccount) await createUserWithEmailAndPassword(auth, email.trim(), password);
+      else await signInWithEmailAndPassword(auth, email.trim(), password);
+      navigate(destination, { replace: true });
+    } catch (authError) {
+      setError(authErrorMessage(authError));
+    }
+  }
+
+  async function sendEmailLink(event) {
+    event.preventDefault();
+    setError("");
+    setMessage("");
+    try {
+      const callbackUrl = new URL("/auth/complete", window.location.origin);
+      callbackUrl.searchParams.set("next", destination);
+      await sendSignInLinkToEmail(auth, email.trim(), {
+        url: callbackUrl.href,
+        handleCodeInApp: true,
+      });
+      try {
+        window.sessionStorage.setItem(emailLinkStorageKey, email.trim());
+      } catch {
+        // The user can enter their email on the completion page if storage is unavailable.
+      }
+      setMessage("Sign-in link sent. Open it on this device to finish signing in.");
+    } catch (authError) {
+      setError(authErrorMessage(authError));
+    }
+  }
+
+  return (
+    <main className="feature-page page-width">
+      <PageIntro label="Account" description="Sign in to post reports and manage your listings. Browsing and guest chat remain available without an account.">
+        Sign in to ReFound
+      </PageIntro>
+      <section className="feature-form auth-form">
+        {!configured ? <ErrorMessage>Firebase web app configuration is missing. Add the VITE_FIREBASE values to client/.env.local.</ErrorMessage> : null}
+        <ErrorMessage>{stateError || error}</ErrorMessage>
+        <SuccessMessage>{message}</SuccessMessage>
+        <div className="claim-actions">
+          <button className={`button ${method === "password" ? "button-dark" : "button-light"}`} type="button" onClick={() => { setMethod("password"); setError(""); setMessage(""); }}>
+            Email and password
+          </button>
+          <button className={`button ${method === "email-link" ? "button-dark" : "button-light"}`} type="button" onClick={() => { setMethod("email-link"); setError(""); setMessage(""); }}>
+            Passwordless email link
+          </button>
+        </div>
+        <form onSubmit={method === "password" ? submitPassword : sendEmailLink}>
+          <label>Email address
+            <input type="email" autoComplete="email" required maxLength="254" value={email} onChange={(event) => setEmail(event.target.value)} />
+          </label>
+          {method === "password" ? (
+            <>
+              <label>Password
+                <input type="password" autoComplete={creatingAccount ? "new-password" : "current-password"} required minLength="6" maxLength="128" value={password} onChange={(event) => setPassword(event.target.value)} />
+              </label>
+              <button className="button button-dark" type="submit" disabled={!configured || loading}>
+                {creatingAccount ? "Create account" : "Sign in"}
+              </button>
+              <button className="text-button" type="button" onClick={() => { setCreatingAccount(!creatingAccount); setError(""); setMessage(""); }}>
+                {creatingAccount ? "Already have an account? Sign in" : "New to ReFound? Create an account"}
+              </button>
+            </>
+          ) : (
+            <>
+              <p className="privacy-note">We’ll email you a secure sign-in link. Open it on this device; if asked, enter the same email address.</p>
+              <button className="button button-dark" type="submit" disabled={!configured || loading}>Send sign-in link</button>
+            </>
+          )}
+        </form>
+      </section>
+    </main>
+  );
+}
+
+function EmailLinkCompletePage() {
+  const { configured } = useAuth();
+  const location = useLocation();
+  const navigate = useNavigate();
+  const [email, setEmail] = useState(() => {
+    try {
+      return window.sessionStorage.getItem(emailLinkStorageKey) || "";
+    } catch {
+      return "";
+    }
+  });
+  const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
+  const validLink = configured && isSignInWithEmailLink(auth, window.location.href);
+  const callbackParams = new URLSearchParams(location.search);
+  let nextPath = callbackParams.get("next");
+  if (!nextPath && callbackParams.get("continueUrl")) {
+    try {
+      nextPath = new URL(callbackParams.get("continueUrl")).searchParams.get("next");
+    } catch {
+      nextPath = null;
+    }
+  }
+  const destination = authDestination(nextPath);
+
+  async function completeSignIn(event) {
+    event.preventDefault();
+    setError("");
+    setSaving(true);
+    try {
+      await signInWithEmailLink(auth, email.trim(), window.location.href);
+      try {
+        window.sessionStorage.removeItem(emailLinkStorageKey);
+      } catch {
+        // Sign-in is complete even if local storage cleanup is unavailable.
+      }
+      navigate(destination, { replace: true });
+    } catch (authError) {
+      setError(authErrorMessage(authError));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <main className="feature-page page-width">
+      <PageIntro label="Passwordless sign-in" description="Finish signing in with the link sent to your email.">
+        Complete sign-in
+      </PageIntro>
+      <form className="feature-form auth-form" onSubmit={completeSignIn}>
+        {!validLink ? <ErrorMessage>This sign-in link is invalid or expired. Request a new one.</ErrorMessage> : null}
+        <label>Email address
+          <input type="email" autoComplete="email" required maxLength="254" value={email} onChange={(event) => setEmail(event.target.value)} />
+        </label>
+        <ErrorMessage>{error}</ErrorMessage>
+        <button className="button button-dark" type="submit" disabled={!validLink || saving}>
+          {saving ? "Signing in…" : "Complete sign-in"}
+        </button>
+      </form>
+    </main>
+  );
+}
+
+function RequireFirebaseSignIn({ children }) {
+  const { user, loading } = useAuth();
+  const location = useLocation();
+  if (loading) return <main className="feature-page page-width"><p>Checking sign-in…</p></main>;
+  if (!user) return <Navigate to="/sign-in" replace state={{ from: location }} />;
+  return children;
 }
 
 function SuccessToast({ message, onClose }) {
@@ -550,22 +756,6 @@ function BrowsePage() {
   );
 }
 
-function MatchResults({ matches, error }) {
-  if (error) return <ErrorMessage>{error}</ErrorMessage>;
-  if (!matches.length) return <p className="empty-state compact">No likely matches yet.</p>;
-  return (
-    <div className="match-list">
-      {matches.map((item) => (
-        <article className="match-card" key={item.id}>
-          <span className={`item-type ${item.type}`}>{item.type}</span>
-          <div><b>{item.title}</b><span>{item.category} · {item.location}</span></div>
-          <span className="match-score">{item.matchScore}% match</span>
-        </article>
-      ))}
-    </div>
-  );
-}
-
 function ReportPage() {
   const [searchParams] = useSearchParams();
   const [type, setType] = useState(() => searchParams.get("type") === "found" ? "found" : "lost");
@@ -575,9 +765,6 @@ function ReportPage() {
   const [error, setError] = useState("");
   const [created, setCreated] = useState(null);
   const [toastMessage, setToastMessage] = useState("");
-  const [backupToken, setBackupToken] = useState("");
-  const [matches, setMatches] = useState([]);
-  const [matchError, setMatchError] = useState("");
   const [saving, setSaving] = useState(false);
   const [cameraOpen, setCameraOpen] = useState(false);
   const [cameraReady, setCameraReady] = useState(false);
@@ -716,12 +903,9 @@ function ReportPage() {
     closeCamera();
     setError("");
     setCreated(null);
-    setBackupToken("");
-    setMatches([]);
-    setMatchError("");
     setSaving(true);
     try {
-      const { item, managementToken } = await apiRequest("/items", {
+      const { item } = await apiRequest("/items", {
         method: "POST",
         body: form,
       });
@@ -730,19 +914,6 @@ function ReportPage() {
       formElement.reset();
       setPhoto(null);
       setPhotoError("");
-      try {
-        const managed = JSON.parse(localStorage.getItem(managedItemsKey) || "{}");
-        managed[item.id] = managementToken;
-        localStorage.setItem(managedItemsKey, JSON.stringify(managed));
-      } catch {
-        setBackupToken(managementToken);
-      }
-      try {
-        const result = await apiRequest(`/items/${item.id}/matches`);
-        setMatches(result.matches);
-      } catch (requestError) {
-        setMatchError(`Report saved, but match suggestions failed: ${requestError.message}`);
-      }
     } catch (requestError) {
       setError(requestError.message);
     } finally {
@@ -827,10 +998,8 @@ function ReportPage() {
       </form>
       {created ? (
         <section className="result-panel" aria-live="polite">
-          <SuccessMessage>{backupToken ? "Report published. Save the private management key below." : "Report published. Management access is saved in this browser."}</SuccessMessage>
-          {backupToken ? <div className="token-warning"><p>Save this key privately to manage your report:</p><code>{backupToken}</code></div> : null}
-          <h2>Possible matches</h2>
-          <MatchResults matches={matches} error={matchError} />
+          <SuccessMessage>Your report is pending moderator approval. You can manage it from My Reports while signed in.</SuccessMessage>
+          <p className="privacy-note">Match suggestions will be available after moderator approval.</p>
           <Link className="text-link" to="/manage">Manage your reports <ArrowIcon /></Link>
         </section>
       ) : null}
@@ -871,14 +1040,29 @@ function ManagedReport({ report, onChange }) {
 }
 
 function ManagePage() {
+  const { user, loading: authLoading } = useAuth();
   const [reports, setReports] = useState([]);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     let active = true;
+    if (authLoading) return () => { active = false; };
+
     async function loadReports() {
+      setLoading(true);
+      setError("");
       try {
+        const allReports = [];
+        const errors = [];
+        if (user) {
+          try {
+            const owned = await apiRequest("/manage/owned");
+            allReports.push(...owned.items);
+          } catch (requestError) {
+            errors.push(requestError.message);
+          }
+        }
         const saved = JSON.parse(localStorage.getItem(managedItemsKey) || "{}");
         const results = await Promise.all(Object.entries(saved).map(async ([id, managementToken]) => {
           try {
@@ -888,9 +1072,12 @@ function ManagePage() {
             return { id, error: requestError.message };
           }
         }));
+        allReports.push(...results.filter((report) => report.item));
         if (active) {
-          setReports(results.filter((report) => report.item));
-          if (results.some((report) => report.error)) setError("Some saved reports could not be loaded.");
+          const unique = new Map(allReports.map((report) => [String(report.item.id), report]));
+          setReports([...unique.values()]);
+          if (results.some((report) => report.error)) errors.push("Some older saved reports could not be loaded.");
+          if (errors.length) setError(errors.join(" "));
         }
       } catch (requestError) {
         if (active) setError(`Could not read saved report access: ${requestError.message}`);
@@ -900,18 +1087,21 @@ function ManagePage() {
     }
     loadReports();
     return () => { active = false; };
-  }, []);
+  }, [authLoading, user]);
 
   return (
     <main className="feature-page page-width">
       <PageIntro label="Manage reports" description="View reports and claims. Campus staff handle verification, claim decisions, and item status.">Your Reports</PageIntro>
-      <p className="privacy-note">Reports are available in the browser where they were created. Keep this device secure.</p>
+      <p className="privacy-note">Sign in to see reports created with your account. Older reports may still be available in the browser where they were created.</p>
       <ErrorMessage>{error}</ErrorMessage>
       {loading ? <p className="empty-state">Loading your reports…</p> : null}
       {!loading && !reports.length ? (
         <div className="empty-state">
-          <b>No saved reports in this browser.</b><span>Publish a report here to manage claims and status.</span>
-          <Link className="text-link" to="/report">Report an Item <ArrowIcon /></Link>
+          <b>{user ? "No reports found for this account." : "Sign in to see your reports."}</b>
+          <span>Signed-in account reports are available across your devices.</span>
+          {user
+            ? <Link className="text-link" to="/report">Report an Item <ArrowIcon /></Link>
+            : <Link className="text-link" to="/sign-in">Sign in <ArrowIcon /></Link>}
         </div>
       ) : null}
       <div className="managed-list">
@@ -1220,8 +1410,10 @@ export default function App() {
       <Routes>
         <Route path="/" element={<HomePage />} />
         <Route path="/browse" element={<BrowsePage />} />
-        <Route path="/report" element={<ReportPage />} />
+        <Route path="/report" element={<RequireFirebaseSignIn><ReportPage /></RequireFirebaseSignIn>} />
         <Route path="/manage" element={<ManagePage />} />
+        <Route path="/sign-in" element={<SignInPage />} />
+        <Route path="/auth/complete" element={<EmailLinkCompletePage />} />
         <Route path="/staff/login" element={<StaffLoginPage />} />
         <Route path="/staff" element={<StaffDashboardPage />} />
         <Route path="*" element={<NotFoundPage />} />

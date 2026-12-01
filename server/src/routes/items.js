@@ -5,6 +5,7 @@ const path = require("node:path");
 const multer = require("multer");
 const pool = require("../config/db");
 const { scoreMatch } = require("../lib/matching");
+const { requireFirebaseUser } = require("../lib/firebaseAuth");
 
 const router = express.Router();
 const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -115,7 +116,7 @@ router.get("/", asyncHandler(async (req, res) => {
   res.json({ items });
 }));
 
-router.post("/", photoUpload.single("photo"), asyncHandler(async (req, res) => {
+router.post("/", requireFirebaseUser, photoUpload.single("photo"), asyncHandler(async (req, res) => {
   let itemCreated = false;
   try {
     const body = bodyObject(req);
@@ -138,16 +139,16 @@ router.post("/", photoUpload.single("photo"), asyncHandler(async (req, res) => {
     const photoUrl = req.file ? `/uploads/${path.basename(req.file.filename)}` : null;
     const [result] = await pool.execute(
       `INSERT INTO items
-        (type, title, description, category, location, event_date, contact_name, contact_email, photo_url, management_token_hash, public_name, public_contact, moderation_status, status)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        (type, title, description, category, location, event_date, contact_name, contact_email, owner_uid, photo_url, management_token_hash, public_name, public_contact, moderation_status, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         body.type, title, description, category, location, body.eventDate, contactName, contactEmail,
-        photoUrl, tokenHash, publicName, publicContact, "pending_review", body.type === "found" ? "with_finder" : "lost_reported",
+        req.firebaseUser.uid, photoUrl, tokenHash, publicName, publicContact, "pending_review", body.type === "found" ? "with_finder" : "lost_reported",
       ],
     );
     itemCreated = true;
     const [items] = await pool.execute(`SELECT ${publicFields} FROM items WHERE id = ?`, [result.insertId]);
-    res.status(201).json({ item: items[0], managementToken });
+    res.status(201).json({ item: items[0] });
   } catch (error) {
     if (req.file && !itemCreated) await fs.rm(req.file.path, { force: true });
     throw error;
