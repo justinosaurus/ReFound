@@ -131,6 +131,8 @@
 /* ---------- Report form ---------- */
 .feature-form, .result-panel { max-width: 760px; padding: 20px; }
 .report-form { border-top: 4px solid var(--gold-500); }
+.auth-form { display: grid; gap: 16px; }
+.auth-form form { display: grid; gap: 16px; }
 
 .form-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; }
 .feature-form label, .claim-form label { display: grid; gap: 8px; color: var(--ink); font-size: 13px; font-weight: 700; }
