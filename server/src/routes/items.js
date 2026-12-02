@@ -8,7 +8,6 @@ const { scoreMatch } = require("../lib/matching");
 const {
   optionalFirebaseUser,
   requireFirebaseUser,
-  requireNotSuspendedIfPresent,
 } = require("../lib/firebaseAuth");
 const { isItemCategory } = require("../lib/itemCategories");
 
@@ -159,7 +158,7 @@ router.get("/:id/matches", asyncHandler(async (req, res) => {
   res.json({ matches });
 }));
 
-router.post("/:id/report", optionalFirebaseUser, requireNotSuspendedIfPresent, asyncHandler(async (req, res) => {
+router.post("/:id/report", optionalFirebaseUser, asyncHandler(async (req, res) => {
   if (listingReportRateLimited(req, res)) return;
   const id = parseId(req.params.id);
   if (!id) throw invalid("Item ID is invalid.");

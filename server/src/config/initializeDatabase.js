@@ -14,6 +14,15 @@ async function initializeDatabase() {
     await pool.query(statement);
   }
 
+  const [userProfileColumns] = await pool.execute(
+    "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'user_profiles'",
+  );
+  if (userProfileColumns.some((column) => column.COLUMN_NAME === "sex")) {
+    await pool.query("ALTER TABLE user_profiles DROP COLUMN sex");
+  }
+
+  await pool.query("DROP TABLE IF EXISTS user_suspensions");
+
   const [chatMessageColumns] = await pool.execute(
     "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'chat_messages'",
   );

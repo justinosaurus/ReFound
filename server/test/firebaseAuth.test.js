@@ -3,8 +3,6 @@ const assert = require("node:assert/strict");
 const {
   createOptionalFirebaseUser,
   createRequiredFirebaseUser,
-  createSuspensionGuard,
-  requireNotSuspendedIfPresent,
   requireVerifiedEmailIfPresent,
 } = require("../src/lib/firebaseAuth");
 
@@ -92,7 +90,7 @@ test("required Firebase auth continues for verified accounts", async () => {
     uid: "firebase-user-1",
     email: "person@example.com",
     email_verified: true,
-  }), async () => null);
+  }));
   const req = { get: () => "Bearer valid-token" };
   const res = response();
   let continued = false;
@@ -101,40 +99,6 @@ test("required Firebase auth continues for verified accounts", async () => {
 
   assert.equal(continued, true);
   assert.equal(req.firebaseUser.email_verified, true);
-});
-
-test("required Firebase auth rejects suspended accounts and includes the moderation reason", async () => {
-  const middleware = createRequiredFirebaseUser(async () => ({
-    uid: "firebase-user-1",
-    email: "person@example.com",
-    email_verified: true,
-  }), async () => ({ reason: "Repeated abusive posts." }));
-  const req = { get: () => "Bearer valid-token" };
-  const res = response();
-  let continued = false;
-
-  await middleware(req, res, () => { continued = true; });
-
-  assert.equal(continued, false);
-  assert.equal(res.statusCode, 403);
-  assert.match(res.body.error, /suspended/i);
-  assert.match(res.body.error, /abusive posts/i);
-});
-
-test("optional auth suspension guard allows guests and active accounts", async () => {
-  const guard = createSuspensionGuard(async () => null);
-  const res = response();
-  const guestReq = { firebaseUser: null };
-  let guestContinued = false;
-
-  await requireNotSuspendedIfPresent(guestReq, res, () => { guestContinued = true; });
-
-  assert.equal(guestContinued, true);
-
-  const activeReq = { firebaseUser: { uid: "active-user" } };
-  let activeContinued = false;
-  await guard(activeReq, res, () => { activeContinued = true; });
-  assert.equal(activeContinued, true);
 });
 
 test("management auth rejects signed-in users with unverified emails", () => {

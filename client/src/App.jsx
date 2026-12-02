@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { createUserWithEmailAndPassword, isSignInWithEmailLink, reload, sendEmailVerification, sendPasswordResetEmail, sendSignInLinkToEmail, signInWithEmailAndPassword, signInWithEmailLink, signOut } from "firebase/auth";
+import { createUserWithEmailAndPassword, reload, sendEmailVerification, sendPasswordResetEmail, signInWithEmailAndPassword, signOut, updateProfile } from "firebase/auth";
 import { Link, Navigate, NavLink, Route, Routes, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 
 import { useAuth } from "./auth/AuthContext.jsx";
@@ -9,7 +9,6 @@ import "./features.css";
 const apiUrl = (import.meta.env.VITE_API_URL || "/api").replace(/\/$/, "");
 const managedItemsKey = "refound-managed-items";
 const staffTokenKey = "refound-staff-token";
-const emailLinkStorageKey = "refound-email-link";
 const categories = ["Wallets", "Bags", "Clothing", "Electronics", "Keys", "ID & Cards", "Books & Stationery", "Personal Items", "Other"];
 const maxPhotoSize = 5 * 1024 * 1024;
 const photoTypes = ["image/jpeg", "image/png", "image/webp"];
@@ -366,6 +365,33 @@ function SuccessMessage({ children, className = "" }) {
   return children ? <p className={`form-message success-message ${className}`} role="status">{children}</p> : null;
 }
 
+function RegistrationProfileFields({ firstName, lastName, onFirstNameChange, onLastNameChange }) {
+  return (
+    <>
+      <label>First name
+        <input autoComplete="given-name" placeholder="First name" required maxLength="80" value={firstName} onChange={(event) => onFirstNameChange(event.target.value)} />
+      </label>
+      <label>Last name
+        <input autoComplete="family-name" placeholder="Last name" required maxLength="80" value={lastName} onChange={(event) => onLastNameChange(event.target.value)} />
+      </label>
+    </>
+  );
+}
+
+function ModerationAccountDetails({ profile, label }) {
+  return (
+    <section className="moderation-account-details">
+      <b>{label}</b>
+      {profile ? (
+        <>
+          <span>Name: {[profile.firstName, profile.lastName].filter(Boolean).join(" ") || "Not provided"}</span>
+          <span>Email: {profile.email || "Not available"} · {profile.emailVerified ? "Verified" : "Not verified"}</span>
+        </>
+      ) : <span>No linked account profile.</span>}
+    </section>
+  );
+}
+
 function authErrorMessage(error) {
   const messages = {
     "auth/email-already-in-use": "An account already uses this email. Sign in instead.",
@@ -382,21 +408,56 @@ function authErrorMessage(error) {
 function SignInPage() {
   const { user, configured, loading, error: stateError } = useAuth();
   const navigate = useNavigate();
-  const [method, setMethod] = useState("password");
   const [creatingAccount, setCreatingAccount] = useState(false);
   const [resettingPassword, setResettingPassword] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const [guestConfirmationOpen, setGuestConfirmationOpen] = useState(false);
   const [email, setEmail] = useState("");
+  const [firstName, setFirstName] = useState("");
+  const [lastName, setLastName] = useState("");
+  const [profileSaved, setProfileSaved] = useState(true);
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const destination = "/browse";
 
+  async function saveProfile(targetUser = auth.currentUser) {
+    if (!targetUser) throw new Error("Sign in to save your account details.");
+    const profile = { firstName: firstName.trim(), lastName: lastName.trim() };
+    await updateProfile(targetUser, { displayName: `${profile.firstName} ${profile.lastName}` });
+    await apiRequest("/profile", {
+      method: "PUT",
+      body: JSON.stringify(profile),
+    });
+    setProfileSaved(true);
+  }
+
+  async function saveProfileAndSendVerification() {
+    setError("");
+    setMessage("");
+    try {
+      await saveProfile();
+      await sendEmailVerification(auth.currentUser);
+      setMessage(`Verification email sent to ${auth.currentUser.email}. Check your inbox and spam/junk folder, then open the link to verify your account.`);
+    } catch (authError) {
+      setError(authErrorMessage(authError));
+    }
+  }
+
   useEffect(() => {
     if (!loading && user?.emailVerified) navigate(destination, { replace: true });
   }, [destination, loading, navigate, user]);
+
+  useEffect(() => {
+    if (!guestConfirmationOpen) return undefined;
+    function closeOnEscape(event) {
+      if (event.key === "Escape") setGuestConfirmationOpen(false);
+    }
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [guestConfirmationOpen]);
 
   async function submitPassword(event) {
     event.preventDefault();
@@ -414,6 +475,8 @@ function SignInPage() {
           return;
         }
         const credential = await createUserWithEmailAndPassword(auth, email.trim(), password);
+        setProfileSaved(false);
+        await saveProfile(credential.user);
         await sendEmailVerification(credential.user);
         await signOut(auth);
         setCreatingAccount(false);
@@ -441,6 +504,7 @@ function SignInPage() {
     setMessage("");
     try {
       if (!auth.currentUser) throw new Error("Sign in to the account that needs verification first.");
+      if (!profileSaved) await saveProfile();
       await sendEmailVerification(auth.currentUser);
       setMessage(`Verification email sent to ${auth.currentUser.email}. Check your inbox and spam/junk folder, then open the link to verify your account.`);
     } catch (authError) {
@@ -453,6 +517,7 @@ function SignInPage() {
     setMessage("");
     try {
       if (!auth.currentUser) throw new Error("Sign in to the account that needs verification first.");
+      if (!profileSaved) await saveProfile();
       await reload(auth.currentUser);
       if (!auth.currentUser.emailVerified) {
         setError("Your email is not verified yet. Open the link in your inbox, then try again.");
@@ -465,42 +530,11 @@ function SignInPage() {
     }
   }
 
-  async function sendEmailLink(event) {
-    event.preventDefault();
-    setError("");
-    setMessage("");
-    try {
-      const callbackUrl = new URL("/auth/complete", window.location.origin);
-      callbackUrl.searchParams.set("next", destination);
-      await sendSignInLinkToEmail(auth, email.trim(), {
-        url: callbackUrl.href,
-        handleCodeInApp: true,
-      });
-      try {
-        window.sessionStorage.setItem(emailLinkStorageKey, email.trim());
-      } catch {
-        // The user can enter their email on the completion page if storage is unavailable.
-      }
-      setMessage("Sign-in link sent. Open it on this device to finish signing in.");
-    } catch (authError) {
-      setError(authErrorMessage(authError));
-    }
-  }
-
   return (
     <main className="feature-page page-width">
-      <PageIntro label="Account" description="Sign in to post reports and manage your listings. Browsing and guest chat remain available without an account.">
+      <PageIntro label="Account" description="Sign in to post reports and manage your listings.">
         Sign in to ReFound
       </PageIntro>
-      {!loading && !user ? (
-        <section className="guest-access-panel" aria-labelledby="guest-access-title">
-          <div>
-            <h2 id="guest-access-title">Just browsing?</h2>
-            <p>As a guest, you can browse listings and use guest chat, but you can’t post reports or manage your reports. Guest chats may be lost if you clear browser data or switch devices.</p>
-          </div>
-          <button className="button button-light" type="button" onClick={() => navigate("/browse")}>Continue as a guest</button>
-        </section>
-      ) : null}
       <section className="feature-form auth-form">
         {!configured ? <ErrorMessage>Firebase web app configuration is missing. Add the VITE_FIREBASE values to client/.env.local.</ErrorMessage> : null}
         <ErrorMessage>{stateError || error}</ErrorMessage>
@@ -509,6 +543,18 @@ function SignInPage() {
           <section className="verification-panel" aria-labelledby="verification-title">
             <h2 id="verification-title">Verify your email</h2>
             <p>Send a verification link to <b>{user.email}</b>, then open it from your inbox before posting or managing reports. Check your spam/junk folder if it doesn’t arrive.</p>
+            {!profileSaved ? (
+              <div className="verification-profile-fields">
+                <RegistrationProfileFields
+                  firstName={firstName}
+                  lastName={lastName}
+                  onFirstNameChange={setFirstName}
+                  onLastNameChange={setLastName}
+                />
+                <p className="privacy-note">These details are private to the moderation team and won’t appear on public listings.</p>
+                <button className="button button-dark" type="button" onClick={saveProfileAndSendVerification}>Save details and send verification email</button>
+              </div>
+            ) : null}
             <div className="verification-actions">
               <button className="button button-dark" type="button" onClick={checkEmailVerification}>I’ve verified my email</button>
               <button className="button button-light" type="button" onClick={resendVerificationEmail}>Resend verification email</button>
@@ -517,117 +563,77 @@ function SignInPage() {
           </section>
         ) : (
           <>
-            <div className="auth-method-actions">
-              <button className={`button ${method === "password" ? "button-dark" : "button-light"}`} type="button" onClick={() => { setMethod("password"); setResettingPassword(false); setError(""); setMessage(""); }}>
-                Email and password
-              </button>
-              <button className={`button ${method === "email-link" ? "button-dark" : "button-light"}`} type="button" onClick={() => { setMethod("email-link"); setResettingPassword(false); setError(""); setMessage(""); }}>
-                Passwordless email link
-              </button>
-            </div>
-            <form onSubmit={method === "password" ? submitPassword : sendEmailLink}>
+            <form onSubmit={submitPassword}>
               <label>Email address
                 <input type="email" autoComplete="email" placeholder="example@email.com" required maxLength="254" value={email} onChange={(event) => setEmail(event.target.value)} />
               </label>
-              {method === "password" ? (
-                resettingPassword ? (
-                  <>
-                    <p className="privacy-note">If there’s an account for this email, Firebase will send a password reset link.</p>
-                    <button className="button button-dark" type="submit" disabled={!configured || loading}>Send reset link</button>
-                    <button className="text-button" type="button" onClick={() => { setResettingPassword(false); setError(""); setMessage(""); }}>Back to sign in</button>
-                  </>
-                ) : (
-                  <>
-                    <label>Password
+              {resettingPassword ? (
+                <>
+                  <p className="privacy-note">If there’s an account for this email, Firebase will send a password reset link.</p>
+                  <button className="button button-dark" type="submit" disabled={!configured || loading}>Send reset link</button>
+                  <button className="text-button" type="button" onClick={() => { setResettingPassword(false); setError(""); setMessage(""); }}>Back to sign in</button>
+                </>
+              ) : (
+                <>
+                  {creatingAccount ? (
+                    <>
+                      <RegistrationProfileFields
+                        firstName={firstName}
+                        lastName={lastName}
+                        onFirstNameChange={setFirstName}
+                        onLastNameChange={setLastName}
+                      />
+                      <p className="privacy-note">Your name is visible only to the moderation team and won’t appear on public listings.</p>
+                    </>
+                  ) : null}
+                  <label>Password
+                    <span className="password-field">
+                      <input type={showPassword ? "text" : "password"} autoComplete={creatingAccount ? "new-password" : "current-password"} placeholder="Password" required minLength="6" maxLength="128" value={password} onChange={(event) => setPassword(event.target.value)} />
+                      <button className="password-toggle" type="button" onClick={() => setShowPassword((visible) => !visible)} aria-label={showPassword ? "Hide password" : "Show password"} aria-pressed={showPassword} title={showPassword ? "Hide password" : "Show password"}>
+                        <EyeIcon off={showPassword} />
+                      </button>
+                    </span>
+                  </label>
+                  {creatingAccount ? (
+                    <label>Confirm password
                       <span className="password-field">
-                        <input type={showPassword ? "text" : "password"} autoComplete={creatingAccount ? "new-password" : "current-password"} placeholder="Password" required minLength="6" maxLength="128" value={password} onChange={(event) => setPassword(event.target.value)} />
-                        <button className="password-toggle" type="button" onClick={() => setShowPassword((visible) => !visible)} aria-label={showPassword ? "Hide password" : "Show password"} aria-pressed={showPassword} title={showPassword ? "Hide password" : "Show password"}>
-                          <EyeIcon off={showPassword} />
+                        <input type={showConfirmPassword ? "text" : "password"} autoComplete="new-password" placeholder="Confirm password" required minLength="6" maxLength="128" value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} />
+                        <button className="password-toggle" type="button" onClick={() => setShowConfirmPassword((visible) => !visible)} aria-label={showConfirmPassword ? "Hide password" : "Show password"} aria-pressed={showConfirmPassword} title={showConfirmPassword ? "Hide password" : "Show password"}>
+                          <EyeIcon off={showConfirmPassword} />
                         </button>
                       </span>
                     </label>
-                    {creatingAccount ? (
-                      <label>Confirm password
-                        <span className="password-field">
-                          <input type={showConfirmPassword ? "text" : "password"} autoComplete="new-password" placeholder="Confirm password" required minLength="6" maxLength="128" value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} />
-                          <button className="password-toggle" type="button" onClick={() => setShowConfirmPassword((visible) => !visible)} aria-label={showConfirmPassword ? "Hide password" : "Show password"} aria-pressed={showConfirmPassword} title={showConfirmPassword ? "Hide password" : "Show password"}>
-                            <EyeIcon off={showConfirmPassword} />
-                          </button>
-                        </span>
-                      </label>
-                    ) : null}
-                    <button className="button button-dark" type="submit" disabled={!configured || loading}>
-                      {creatingAccount ? "Create account" : "Sign in"}
-                    </button>
-                    {!creatingAccount ? <button className="text-button" type="button" onClick={() => { setResettingPassword(true); setError(""); setMessage(""); }}>Forgot password?</button> : null}
-                    <button className="text-button" type="button" onClick={() => { setCreatingAccount(!creatingAccount); setConfirmPassword(""); setError(""); setMessage(""); }}>
-                      {creatingAccount ? "Already have an account? Sign in" : "New to ReFound? Create an account"}
-                    </button>
-                  </>
-                )
-              ) : (
-                <>
-                  <p className="privacy-note">We’ll email you a secure sign-in link. Open it on this device; if asked, enter the same email address.</p>
-                  <button className="button button-dark" type="submit" disabled={!configured || loading}>Send sign-in link</button>
+                  ) : null}
+                  <button className="button button-dark" type="submit" disabled={!configured || loading}>
+                    {creatingAccount ? "Create account" : "Sign in"}
+                  </button>
+                  {!creatingAccount ? <button className="text-button" type="button" onClick={() => { setResettingPassword(true); setError(""); setMessage(""); }}>Forgot password?</button> : null}
+                  <button className="text-button" type="button" onClick={() => { setCreatingAccount(!creatingAccount); setConfirmPassword(""); setError(""); setMessage(""); }}>
+                    {creatingAccount ? "Already have an account? Sign in" : "New to ReFound? Create an account"}
+                  </button>
                 </>
               )}
             </form>
           </>
         )}
       </section>
-    </main>
-  );
-}
-
-function EmailLinkCompletePage() {
-  const { configured } = useAuth();
-  const navigate = useNavigate();
-  const [email, setEmail] = useState(() => {
-    try {
-      return window.sessionStorage.getItem(emailLinkStorageKey) || "";
-    } catch {
-      return "";
-    }
-  });
-  const [error, setError] = useState("");
-  const [saving, setSaving] = useState(false);
-  const validLink = configured && isSignInWithEmailLink(auth, window.location.href);
-  const destination = "/browse";
-
-  async function completeSignIn(event) {
-    event.preventDefault();
-    setError("");
-    setSaving(true);
-    try {
-      await signInWithEmailLink(auth, email.trim(), window.location.href);
-      try {
-        window.sessionStorage.removeItem(emailLinkStorageKey);
-      } catch {
-        // Sign-in is complete even if local storage cleanup is unavailable.
-      }
-      navigate(destination, { replace: true });
-    } catch (authError) {
-      setError(authErrorMessage(authError));
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  return (
-    <main className="feature-page page-width">
-      <PageIntro label="Passwordless sign-in" description="Finish signing in with the link sent to your email.">
-        Complete sign-in
-      </PageIntro>
-      <form className="feature-form auth-form" onSubmit={completeSignIn}>
-        {!validLink ? <ErrorMessage>This sign-in link is invalid or expired. Request a new one.</ErrorMessage> : null}
-        <label>Email address
-          <input type="email" autoComplete="email" placeholder="example@email.com" required maxLength="254" value={email} onChange={(event) => setEmail(event.target.value)} />
-        </label>
-        <ErrorMessage>{error}</ErrorMessage>
-        <button className="button button-dark" type="submit" disabled={!validLink || saving}>
-          {saving ? "Signing in…" : "Complete sign-in"}
-        </button>
-      </form>
+      {!loading && !user ? (
+        <div className="guest-entry-actions">
+          <button className="button button-light" type="button" onClick={() => setGuestConfirmationOpen(true)}>Continue as a guest</button>
+        </div>
+      ) : null}
+      {guestConfirmationOpen ? (
+        <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setGuestConfirmationOpen(false); }}>
+          <section className="feature-form confirmation-dialog modal-panel" role="dialog" aria-modal="true" aria-labelledby="guest-confirm-title" aria-describedby="guest-confirm-description">
+            <h2 id="guest-confirm-title">Continue without an account?</h2>
+            <p id="guest-confirm-description">As a guest, you can browse listings and use guest chat, but you can’t submit or manage reports. Guest chats may be lost if you clear browser data or switch devices.</p>
+            <div className="confirmation-actions">
+              <button className="button button-light" type="button" autoFocus onClick={() => setGuestConfirmationOpen(false)}>Cancel</button>
+              <button className="button button-dark" type="button" onClick={() => navigate("/browse")}>Continue as a guest</button>
+            </div>
+          </section>
+        </div>
+      ) : null}
     </main>
   );
 }
@@ -2034,11 +2040,11 @@ function ListingModerationCard({ item, token, onChanged }) {
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const actions = item.moderation_status === "pending_review"
-    ? [["approve", "Approve"], ["reject", "Reject"], ["remove", "Remove"]]
+    ? [["approve", "Approve"]]
     : item.moderation_status === "published"
-      ? [["hide", "Hide"], ["remove", "Remove"]]
+      ? [["hide", "Hide"]]
       : item.moderation_status === "rejected" || item.moderation_status === "hidden"
-        ? [["approve", "Approve"], ["remove", "Remove"]]
+        ? [["approve", "Approve"]]
         : [];
 
   async function moderate(action) {
@@ -2075,12 +2081,13 @@ function ListingModerationCard({ item, token, onChanged }) {
       <ItemDetails item={item} />
       <p>{item.description}</p>
       <ItemPhoto item={item} />
+      <ModerationAccountDetails profile={item.ownerProfile} label="Listing owner" />
       {item.owner_uid ? <p className="private-contact">Account ID: <code>{item.owner_uid}</code></p> : <p className="private-contact">Legacy listing without a linked account.</p>}
       {item.moderation_reason ? <p className="form-message error-message">Previous reason: {item.moderation_reason}</p> : null}
       {actions.length ? (
         <div className="moderation-actions">
           {actions.some(([action]) => action !== "approve") ? (
-            <label>Reason for rejection, hiding, or removal
+            <label>Reason for hiding
               <textarea value={reason} onChange={(event) => setReason(event.target.value)} maxLength="1000" rows="2" />
             </label>
           ) : null}
@@ -2105,21 +2112,16 @@ function ListingModerationCard({ item, token, onChanged }) {
 }
 
 function RevisionModerationCard({ revision, token, onChanged }) {
-  const [reason, setReason] = useState("");
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
 
   async function moderate(action) {
-    if (action === "reject" && !reason.trim()) {
-      setError("Enter a reason for rejecting this edit.");
-      return;
-    }
     setSaving(true);
     setError("");
     try {
       await staffRequest(`/staff/revisions/${revision.id}/moderation`, token, {
         method: "PATCH",
-        body: JSON.stringify({ action, reason }),
+        body: JSON.stringify({ action }),
       });
       onChanged();
     } catch (requestError) {
@@ -2140,62 +2142,13 @@ function RevisionModerationCard({ revision, token, onChanged }) {
       </div>
       <p>{revision.description}</p>
       <ItemPhoto item={revision} />
+      <ModerationAccountDetails profile={revision.ownerProfile} label="Listing owner" />
       {revision.owner_uid ? <p className="private-contact">Account ID: <code>{revision.owner_uid}</code></p> : null}
-      <label>Reason if rejecting this edit
-        <textarea value={reason} onChange={(event) => setReason(event.target.value)} maxLength="1000" rows="2" />
-      </label>
       <div className="edit-report-actions">
-        <button className="button button-light" type="button" disabled={saving} onClick={() => moderate("reject")}>Reject edit</button>
         <button className="button button-dark" type="button" disabled={saving} onClick={() => moderate("approve")}>Approve edit</button>
       </div>
       <ErrorMessage>{error}</ErrorMessage>
     </article>
-  );
-}
-
-function UserModerationPanel({ token }) {
-  const [uid, setUid] = useState("");
-  const [reason, setReason] = useState("");
-  const [error, setError] = useState("");
-  const [message, setMessage] = useState("");
-  const [saving, setSaving] = useState(false);
-
-  async function moderate(action) {
-    if (!uid.trim() || !reason.trim()) {
-      setError("Enter the account ID and a reason.");
-      return;
-    }
-    setSaving(true);
-    setError("");
-    setMessage("");
-    try {
-      await staffRequest(`/staff/users/${encodeURIComponent(uid.trim())}/moderation`, token, {
-        method: "POST",
-        body: JSON.stringify({ action, reason }),
-      });
-      setMessage(`Account ${action} action recorded.`);
-      if (action === "warn") setReason("");
-    } catch (requestError) {
-      setError(requestError.message);
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  return (
-    <section className="feature-form staff-user-moderation">
-      <h2>Account moderation</h2>
-      <p>Use the account ID shown on a listing. Warnings are shown to the account owner. Suspensions block posting and owner controls.</p>
-      <label>Account ID<input value={uid} onChange={(event) => setUid(event.target.value)} maxLength="128" required /></label>
-      <label>Reason<textarea value={reason} onChange={(event) => setReason(event.target.value)} maxLength="1000" rows="3" required /></label>
-      <ErrorMessage>{error}</ErrorMessage>
-      <SuccessMessage>{message}</SuccessMessage>
-      <div className="edit-report-actions">
-        <button className="button button-light" type="button" disabled={saving} onClick={() => moderate("warn")}>Warn account</button>
-        <button className="button button-dark" type="button" disabled={saving} onClick={() => moderate("suspend")}>Suspend account</button>
-        <button className="button button-light" type="button" disabled={saving} onClick={() => moderate("unsuspend")}>Lift suspension</button>
-      </div>
-    </section>
   );
 }
 
@@ -2236,6 +2189,11 @@ function ChatReportCard({ report, token, onChanged }) {
       <h2>{report.title}</h2>
       <p><b>Report reason:</b> {report.reason}</p>
       <p className="private-contact">Reported {new Date(report.created_at).toLocaleString()}</p>
+      <ModerationAccountDetails profile={report.ownerProfile} label="Listing owner" />
+      <ModerationAccountDetails profile={report.reporterProfile} label="Reported by" />
+      {report.participantProfiles?.filter((profile) => profile.uid !== report.owner_uid && profile.uid !== report.reporter_uid).map((profile) => (
+        <ModerationAccountDetails key={profile.uid} profile={profile} label="Conversation account" />
+      ))}
       {messages === null ? (
         <button className="button button-light" type="button" onClick={viewConversation}>View reported conversation</button>
       ) : (
@@ -2291,6 +2249,8 @@ function ListingReportCard({ report, token, onChanged }) {
       <p>{report.description}</p>
       <ItemPhoto item={report} />
       <p><b>Report reason:</b> {report.reason}</p>
+      <ModerationAccountDetails profile={report.ownerProfile} label="Listing owner" />
+      <ModerationAccountDetails profile={report.reporterProfile} label="Reported by" />
       <div className="edit-report-actions">
         <button className="button button-light" type="button" disabled={saving} onClick={() => closeReport("dismissed")}>Dismiss report</button>
         <button className="button button-dark" type="button" disabled={saving} onClick={() => closeReport("reviewed")}>Mark reviewed</button>
@@ -2378,11 +2338,11 @@ function StaffDashboardPage() {
   }
 
   const refresh = () => setRefreshKey((current) => current + 1);
-  const tabLabels = { listings: "Listings", edits: "Pending edits", listingReports: "Listing reports", chats: "Reported chats", users: "Accounts" };
+  const tabLabels = { listings: "Listings", edits: "Pending edits", listingReports: "Listing reports", chats: "Reported chats" };
 
   return (
     <main className="feature-page page-width">
-      <PageIntro label="Moderation" description="Review listing posts and edits, investigate reported chats, and take account moderation actions.">
+      <PageIntro label="Moderation" description="Review listings and edits, and investigate reported listings and chats.">
         Moderation dashboard
       </PageIntro>
       <div className="staff-dashboard-toolbar">
@@ -2432,7 +2392,6 @@ function StaffDashboardPage() {
           {listingReports.map((report) => <ListingReportCard key={report.id} report={report} token={token} onChanged={refresh} />)}
         </div>
       ) : null}
-      {tab === "users" ? <UserModerationPanel token={token} /> : null}
     </main>
   );
 }
@@ -2517,13 +2476,12 @@ export default function App() {
     <>
       {!isFullScreenChat ? <Header /> : null}
       <Routes>
-        <Route path="/" element={<HomePage />} />
+        <Route path="/" element={<SignInPage />} />
         <Route path="/browse" element={<BrowsePage />} />
         <Route path="/report" element={<RequireFirebaseSignIn><ReportPage /></RequireFirebaseSignIn>} />
         <Route path="/manage" element={<ManagePage />} />
         <Route path="/chats" element={<ChatsPage />} />
         <Route path="/sign-in" element={<SignInPage />} />
-        <Route path="/auth/complete" element={<EmailLinkCompletePage />} />
         <Route path="/staff/login" element={<StaffLoginPage />} />
         <Route path="/staff" element={<StaffDashboardPage />} />
         <Route path="*" element={<NotFoundPage />} />

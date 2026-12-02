@@ -5,18 +5,16 @@ const path = require("node:path");
 const pool = require("../config/db");
 const { photoUpload, validPhoto } = require("../lib/photoUpload");
 const resolveItem = require("../lib/resolveItem");
+const { loadAccountProfiles } = require("../lib/userProfiles");
 const { requireStaff } = require("./staffAuth");
-const { optionalFirebaseUser, requireNotSuspendedIfPresent } = require("../lib/firebaseAuth");
+const { optionalFirebaseUser } = require("../lib/firebaseAuth");
 
 const router = express.Router();
 const guestCookieName = "refound_guest";
 const messageLimits = new Map();
 router.use((req, res, next) => {
   if (req.path.startsWith("/moderation/")) return next();
-  return optionalFirebaseUser(req, res, (error) => {
-    if (error) return next(error);
-    return requireNotSuspendedIfPresent(req, res, next);
-  });
+  return optionalFirebaseUser(req, res, next);
 });
 
 function asyncHandler(handler) {
@@ -286,12 +284,50 @@ router.post("/conversations/:id/resolve", asyncHandler(async (req, res) => {
 
 router.get("/moderation/reports", requireStaff, asyncHandler(async (req, res) => {
   const [reports] = await pool.execute(
-    `SELECT r.id, r.conversation_id, r.reason, r.status, r.created_at, c.item_id, i.title
+    `SELECT r.id, r.conversation_id, r.reason, r.status, r.created_at, c.item_id, i.title,
+            i.owner_uid, reporter_profile.firebase_uid AS reporter_uid
      FROM chat_reports r JOIN chat_conversations c ON c.id = r.conversation_id
      JOIN items i ON i.id = c.item_id
+     LEFT JOIN user_profiles reporter_profile
+       ON r.reporter_kind = 'account'
+       AND SHA2(reporter_profile.firebase_uid, 256) = r.reporter_key_hash
      WHERE r.status = 'open' ORDER BY r.created_at DESC LIMIT 200`,
   );
-  res.json({ reports });
+  const conversationIds = reports.map((report) => report.conversation_id);
+  let participants = [];
+  if (conversationIds.length) {
+    const placeholders = conversationIds.map(() => "?").join(", ");
+    const [rows] = await pool.execute(
+      `SELECT cp.conversation_id, p.firebase_uid
+       FROM chat_participants cp
+       JOIN user_profiles p
+         ON cp.participant_kind = 'account'
+         AND SHA2(p.firebase_uid, 256) = cp.participant_key_hash
+       WHERE cp.conversation_id IN (${placeholders})`,
+      conversationIds,
+    );
+    participants = rows;
+  }
+  const profileUids = [
+    ...reports.flatMap((report) => [report.owner_uid, report.reporter_uid]),
+    ...participants.map((participant) => participant.firebase_uid),
+  ];
+  const profilesByUid = await loadAccountProfiles(profileUids);
+  const participantsByConversation = new Map();
+  for (const participant of participants) {
+    const accounts = participantsByConversation.get(participant.conversation_id) || [];
+    const profile = profilesByUid.get(participant.firebase_uid);
+    if (profile) accounts.push(profile);
+    participantsByConversation.set(participant.conversation_id, accounts);
+  }
+  res.json({
+    reports: reports.map((report) => ({
+      ...report,
+      ownerProfile: profilesByUid.get(report.owner_uid) || null,
+      reporterProfile: profilesByUid.get(report.reporter_uid) || null,
+      participantProfiles: participantsByConversation.get(report.conversation_id) || [],
+    })),
+  });
 }));
 
 router.patch("/moderation/reports/:reportId", requireStaff, asyncHandler(async (req, res) => {

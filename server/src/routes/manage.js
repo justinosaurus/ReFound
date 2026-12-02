@@ -3,7 +3,6 @@ const pool = require("../config/db");
 const {
   optionalFirebaseUser,
   requireFirebaseUser,
-  requireNotSuspendedIfPresent,
   requireVerifiedEmailIfPresent,
 } = require("../lib/firebaseAuth");
 const { canManageItem } = require("../lib/managementAuthorization");
@@ -11,7 +10,7 @@ const { isItemCategory } = require("../lib/itemCategories");
 const resolveItem = require("../lib/resolveItem");
 
 const router = express.Router();
-router.use(optionalFirebaseUser, requireVerifiedEmailIfPresent, requireNotSuspendedIfPresent);
+router.use(optionalFirebaseUser, requireVerifiedEmailIfPresent);
 
 function asyncHandler(handler) {
   return (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);

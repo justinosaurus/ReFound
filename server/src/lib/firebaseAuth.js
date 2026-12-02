@@ -1,14 +1,5 @@
 const { getAuth } = require("firebase-admin/auth");
 const { getApps, initializeApp } = require("firebase-admin/app");
-const pool = require("../config/db");
-
-async function findUserSuspension(uid) {
-  const [rows] = await pool.execute(
-    "SELECT reason, suspended_at FROM user_suspensions WHERE firebase_uid = ?",
-    [uid],
-  );
-  return rows[0] || null;
-}
 
 function projectAuth() {
   const projectId = process.env.FIREBASE_PROJECT_ID;
@@ -21,6 +12,8 @@ function projectAuth() {
     initializeApp({ projectId }, "refound-auth");
   return getAuth(app);
 }
+
+const getFirebaseAuth = projectAuth;
 
 function createOptionalFirebaseUser(verifyToken) {
   return async function optionalFirebaseUser(req, res, next) {
@@ -46,37 +39,15 @@ function createOptionalFirebaseUser(verifyToken) {
   };
 }
 
-const optionalFirebaseUser = createOptionalFirebaseUser((token) => projectAuth().verifyIdToken(token));
+const optionalFirebaseUser = createOptionalFirebaseUser((token) => getFirebaseAuth().verifyIdToken(token));
 
-function createSuspensionGuard(loadSuspension = findUserSuspension) {
-  return async function requireNotSuspendedIfPresent(req, res, next) {
-    if (!req.firebaseUser) return next();
-    try {
-      const suspension = await loadSuspension(req.firebaseUser.uid);
-      if (suspension) {
-        return res.status(403).json({
-          error: suspension.reason
-            ? `This account is suspended: ${suspension.reason}`
-            : "This account is suspended. Contact ReFound support.",
-        });
-      }
-      return next();
-    } catch (error) {
-      return next(error);
-    }
-  };
-}
-
-const requireNotSuspendedIfPresent = createSuspensionGuard();
-
-function createRequiredFirebaseUser(verifyToken, loadSuspension = findUserSuspension) {
+function createRequiredFirebaseUser(verifyToken) {
   const optionalUser = createOptionalFirebaseUser(verifyToken);
-  const requireActiveAccount = createSuspensionGuard(loadSuspension);
   return function requiredFirebaseUser(req, res, next) {
     return optionalUser(req, res, (error) => {
       if (error) return next(error);
       if (!req.firebaseUser) return res.status(401).json({ error: "Sign in is required to post a report." });
-      return requireVerifiedEmailIfPresent(req, res, () => requireActiveAccount(req, res, next));
+      return requireVerifiedEmailIfPresent(req, res, next);
     });
   };
 }
@@ -88,14 +59,13 @@ function requireVerifiedEmailIfPresent(req, res, next) {
   return next();
 }
 
-const requireFirebaseUser = createRequiredFirebaseUser((token) => projectAuth().verifyIdToken(token));
+const requireFirebaseUser = createRequiredFirebaseUser((token) => getFirebaseAuth().verifyIdToken(token));
 
 module.exports = {
   createOptionalFirebaseUser,
   createRequiredFirebaseUser,
-  createSuspensionGuard,
+  getFirebaseAuth,
   optionalFirebaseUser,
-  requireNotSuspendedIfPresent,
   requireFirebaseUser,
   requireVerifiedEmailIfPresent,
 };

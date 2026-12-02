@@ -154,19 +154,14 @@
 .report-step-actions .button { min-width: 140px; }
 .auth-form { display: grid; gap: 16px; }
 .auth-form form { display: grid; gap: 16px; }
-.guest-access-panel {
-  max-width: 760px; display: flex; flex-direction: column; align-items: flex-start; gap: 14px;
-  padding: 18px; border: 1px solid var(--line); border-left: 5px solid var(--gold-500); border-radius: var(--radius);
-  background: #fff; box-shadow: var(--shadow);
-}
-.guest-access-panel h2 { margin: 0 0 6px; color: var(--maroon-900); font: 800 18px Manrope, sans-serif; }
-.guest-access-panel p { margin: 0; color: var(--muted); font-size: 14px; line-height: 1.6; }
-.guest-access-panel .button { width: 100%; }
+.guest-entry-actions { max-width: 760px; margin-top: 16px; text-align: center; }
+.guest-entry-actions .button { width: 100%; }
 .verification-panel { display: grid; gap: 12px; padding: 18px; border: 1px solid var(--gold-500); border-radius: 12px; background: var(--gold-100); }
 .verification-panel h2 { margin: 0; color: var(--maroon-900); font: 800 19px Manrope, sans-serif; }
 .verification-panel p { margin: 0; color: #4a3a2a; font-size: 14px; line-height: 1.6; overflow-wrap: anywhere; }
 .verification-actions { display: grid; gap: 10px; }
 .verification-actions .button { width: 100%; }
+.verification-profile-fields { display: grid; gap: 12px; }
 
 .form-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; }
 .feature-form label, .chat-panel label, .listing-report-form label { display: grid; gap: 8px; color: var(--ink); font-size: 13px; font-weight: 700; }
@@ -383,8 +378,8 @@
 .private-contact a { color: var(--maroon-700); text-decoration: underline; text-underline-offset: 2px; }
 .managed-card h3 { margin: 18px 0 10px; color: var(--maroon-900); font: 800 15px Manrope, sans-serif; }
 .empty-inline { color: var(--muted); font-size: 13px; }
-.auth-method-actions, .chat-report-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-.auth-method-actions .button, .chat-report-actions .button { width: 100%; min-height: 46px; padding: 0 10px; text-align: center; line-height: 1.2; }
+.chat-report-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.chat-report-actions .button { width: 100%; min-height: 46px; padding: 0 10px; text-align: center; line-height: 1.2; }
 .staff-login-form { display: grid; gap: 16px; }
 .staff-login-form > .button { width: 100%; }
 .staff-dashboard-toolbar { display: flex; flex-direction: column; align-items: stretch; gap: 12px; padding: 14px; color: var(--muted); font-size: 13px; }
@@ -399,19 +394,18 @@
 .moderation-filter { display: grid; max-width: 360px; gap: 7px; margin: 16px 0; color: var(--ink); font-size: 13px; font-weight: 700; }
 .moderation-filter select { min-height: 46px; padding: 10px 12px; border: 1.5px solid var(--border-strong); border-radius: 10px; background: #fff; color: var(--ink); }
 .moderation-card { display: grid; gap: 12px; }
-.moderation-actions, .staff-user-moderation { display: grid; gap: 12px; }
-.moderation-actions label, .staff-user-moderation label, .chat-conversation label { display: grid; gap: 8px; color: var(--ink); font-size: 13px; font-weight: 700; }
-.moderation-actions textarea, .staff-user-moderation textarea, .staff-user-moderation input, .chat-conversation textarea, .chat-conversation input {
+.moderation-actions { display: grid; gap: 12px; }
+.moderation-actions label, .chat-conversation label { display: grid; gap: 8px; color: var(--ink); font-size: 13px; font-weight: 700; }
+.moderation-actions textarea, .chat-conversation textarea, .chat-conversation input {
   width: 100%; min-height: 46px; padding: 10px 12px; border: 1.5px solid var(--border-strong); border-radius: 10px; background: #fff; color: var(--ink); font: inherit;
 }
+.moderation-account-details { display: grid; gap: 4px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: #fffaf2; color: var(--ink); font-size: 12px; overflow-wrap: anywhere; }
+.moderation-account-details b { color: var(--maroon-800); font-size: 11px; text-transform: uppercase; }
 .reported-chat-messages { display: grid; gap: 8px; max-height: 420px; overflow-y: auto; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: #fffaf2; }
 .reported-chat-messages p { margin: 0; overflow-wrap: anywhere; color: #3d3335; font-size: 13px; line-height: 1.55; }
 .reported-chat-messages img { display: block; max-width: min(100%, 360px); max-height: 360px; margin-top: 6px; border-radius: 8px; object-fit: contain; }
 .chat-conversation form { display: grid; gap: 10px; }
 .chat-conversation textarea { min-height: 90px; resize: vertical; }
-.staff-user-moderation { max-width: 760px; margin-top: 18px; }
-.staff-user-moderation h2 { margin: 0; color: var(--maroon-900); font: 800 20px Manrope, sans-serif; }
-.staff-user-moderation p { margin: 0; color: var(--muted); font-size: 14px; line-height: 1.6; }
 
 /* ---------- Breakpoints ---------- */
 @media (min-width: 560px) {
@@ -432,7 +426,6 @@
   .staff-dashboard-toolbar label { min-width: 220px; }
   .staff-dashboard-toolbar > .button { min-height: 44px; }
   .verification-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .auth-method-actions { min-width: 260px; }
 }
 
 @media (min-width: 720px) {
@@ -514,8 +507,7 @@ html { scrollbar-width: thin; scrollbar-color: var(--maroon-700) transparent; }
   .filter-field, .sort-field { flex: 0 0 auto; }
   .filter-field select { width: 160px; flex: none; }
   .sort-field select { width: 140px; flex: none; }
-  .guest-access-panel { flex-direction: row; align-items: center; justify-content: space-between; }
-  .guest-access-panel .button { width: auto; flex: 0 0 auto; }
+  .guest-entry-actions .button { width: auto; }
 }
 
 @media (max-width: 559px) {
