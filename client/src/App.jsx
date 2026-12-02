@@ -118,7 +118,7 @@ function Header() {
     <header className="site-header">
       <div className="nav-wrap">
         <Link className="brand" to="/" aria-label="ReFound home">
-          <span className="brand-mark">r<span>.</span></span>
+          <img className="brand-logo" src="/zppsu-logo.png" alt="Zamboanga Peninsula Polytechnic State University" />
           <span className="brand-text"><span>ReFound</span><small>ZPPSU Lost &amp; Found</small></span>
         </Link>
         <HeaderSearch />
@@ -126,8 +126,12 @@ function Header() {
           <NavLink to="/browse">Browse</NavLink>
           <NavLink to="/report">Report</NavLink>
           <NavLink to="/manage">My Reports</NavLink>
-          {user ? <button className="text-button" type="button" onClick={handleSignOut}>Sign out</button> : <NavLink to="/sign-in">Sign in</NavLink>}
         </nav>
+        <div className="header-auth">
+          {user
+            ? <button className="header-auth-button" type="button" onClick={handleSignOut}>Sign out</button>
+            : <Link className="header-auth-button" to="/sign-in">Sign in</Link>}
+        </div>
         <Link className="nav-cta" to="/report?type=lost">Report an Item <ArrowIcon /></Link>
       </div>
       {authError ? <p className="form-message error-message page-width" role="alert">{authError}</p> : null}
