@@ -48,6 +48,27 @@ async function apiRequest(path, options = {}) {
   return payload;
 }
 
+function subscribeToVisibleInterval(callback, intervalMs) {
+  let active = true;
+  let refreshing = false;
+  async function refresh() {
+    if (!active || refreshing || document.visibilityState !== "visible") return;
+    refreshing = true;
+    try {
+      await callback();
+    } finally {
+      refreshing = false;
+    }
+  }
+  const intervalId = window.setInterval(() => { refresh(); }, intervalMs);
+  document.addEventListener("visibilitychange", refresh);
+  return () => {
+    active = false;
+    window.clearInterval(intervalId);
+    document.removeEventListener("visibilitychange", refresh);
+  };
+}
+
 function itemPhotoUrl(photoUrl) {
   if (!photoUrl) return "";
   const apiRoot = apiUrl.replace(/\/api\/?$/, "") || window.location.origin;
@@ -57,6 +78,57 @@ function itemPhotoUrl(photoUrl) {
 function ItemPhoto({ item }) {
   if (!item.photo_url) return null;
   return <img className="item-photo" src={itemPhotoUrl(item.photo_url)} alt={`Photo of ${item.title}`} loading="lazy" />;
+}
+
+function ItemDetails({ item }) {
+  return (
+    <div className="item-meta">
+      <span><b>Location</b>{item.location}</span>
+      <span><b>Date</b>{new Date(item.event_date).toLocaleDateString()}</span>
+    </div>
+  );
+}
+
+function ChatThumbnail({ item, className }) {
+  return item.photo_url
+    ? <img className={`chat-thumbnail ${className}`} src={itemPhotoUrl(item.photo_url)} alt={`Report photo of ${item.title}`} />
+    : <span className={`chat-thumbnail chat-thumbnail-empty ${className}`} aria-hidden="true">No photo</span>;
+}
+
+function PhotoIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="3" y="3" width="18" height="18" rx="3" />
+      <circle cx="8.5" cy="8.5" r="1.5" />
+      <path d="m21 15-5-5L5 21" />
+    </svg>
+  );
+}
+
+function CameraIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M14 4h-4L8 7H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2-3Z" />
+      <circle cx="12" cy="13" r="3" />
+    </svg>
+  );
+}
+
+function ConversationOptionsIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+      <path d="M4 6h16M4 12h16M4 18h16" />
+    </svg>
+  );
+}
+
+function SendIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="m22 2-7 20-4-9-9-4Z" />
+      <path d="M22 2 11 13" />
+    </svg>
+  );
 }
 
 function ArrowIcon() {
@@ -196,11 +268,22 @@ function HomePage() {
 
   useEffect(() => {
     let active = true;
-    apiRequest("/items")
-      .then(({ items: recentItems }) => active && setItems(recentItems.slice(0, 40)))
-      .catch((requestError) => active && setError(requestError.message))
-      .finally(() => active && setLoading(false));
-    return () => { active = false; };
+    async function loadItems() {
+      try {
+        const { items: recentItems } = await apiRequest("/items");
+        if (active) setItems(recentItems.slice(0, 40));
+      } catch (requestError) {
+        if (active) setError(requestError.message);
+      } finally {
+        if (active) setLoading(false);
+      }
+    }
+    loadItems();
+    const stopRefreshing = subscribeToVisibleInterval(loadItems, 15000);
+    return () => {
+      active = false;
+      stopRefreshing();
+    };
   }, []);
 
   const counts = countByType(items);
@@ -282,16 +365,8 @@ function authErrorMessage(error) {
   return messages[error.code] || error.message || "Authentication failed. Please try again.";
 }
 
-function authDestination(from) {
-  if (typeof from === "string" && from.startsWith("/") && !from.startsWith("//")) return from;
-  if (!from || typeof from.pathname !== "string") return "/report";
-  const destination = `${from.pathname}${from.search || ""}${from.hash || ""}`;
-  return destination.startsWith("/") && !destination.startsWith("//") ? destination : "/report";
-}
-
 function SignInPage() {
   const { user, configured, loading, error: stateError } = useAuth();
-  const location = useLocation();
   const navigate = useNavigate();
   const [method, setMethod] = useState("password");
   const [creatingAccount, setCreatingAccount] = useState(false);
@@ -303,7 +378,7 @@ function SignInPage() {
   const [confirmPassword, setConfirmPassword] = useState("");
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
-  const destination = authDestination(location.state?.from);
+  const destination = "/browse";
 
   useEffect(() => {
     if (!loading && user?.emailVerified) navigate(destination, { replace: true });
@@ -403,7 +478,7 @@ function SignInPage() {
       <PageIntro label="Account" description="Sign in to post reports and manage your listings. Browsing and guest chat remain available without an account.">
         Sign in to ReFound
       </PageIntro>
-      {!user ? (
+      {!loading && !user ? (
         <section className="guest-access-panel" aria-labelledby="guest-access-title">
           <div>
             <h2 id="guest-access-title">Just browsing?</h2>
@@ -492,7 +567,6 @@ function SignInPage() {
 
 function EmailLinkCompletePage() {
   const { configured } = useAuth();
-  const location = useLocation();
   const navigate = useNavigate();
   const [email, setEmail] = useState(() => {
     try {
@@ -504,16 +578,7 @@ function EmailLinkCompletePage() {
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const validLink = configured && isSignInWithEmailLink(auth, window.location.href);
-  const callbackParams = new URLSearchParams(location.search);
-  let nextPath = callbackParams.get("next");
-  if (!nextPath && callbackParams.get("continueUrl")) {
-    try {
-      nextPath = new URL(callbackParams.get("continueUrl")).searchParams.get("next");
-    } catch {
-      nextPath = null;
-    }
-  }
-  const destination = authDestination(nextPath);
+  const destination = "/browse";
 
   async function completeSignIn(event) {
     event.preventDefault();
@@ -612,11 +677,7 @@ function ItemTabs({ value, onChange, counts, panelId }) {
 
 function ItemCard({ item }) {
   const [chatError, setChatError] = useState("");
-  const [chatStarted, setChatStarted] = useState("");
-  const [conversationId, setConversationId] = useState(null);
-  const [messages, setMessages] = useState([]);
-  const [chatMessage, setChatMessage] = useState("");
-  const [reportReason, setReportReason] = useState("");
+  const navigate = useNavigate();
   const [listingReportReason, setListingReportReason] = useState("");
   const [listingReportError, setListingReportError] = useState("");
   const [listingReportMessage, setListingReportMessage] = useState("");
@@ -624,69 +685,12 @@ function ItemCard({ item }) {
 
   async function startChat() {
     setChatError("");
-    setChatStarted("");
     try {
       const result = await apiRequest("/chat/conversations", {
         method: "POST",
         body: JSON.stringify({ itemId: item.id }),
       });
-      setConversationId(result.conversationId);
-      setChatStarted("Private chat opened. You can return to it from Chats.");
-      await loadChat(result.conversationId);
-    } catch (requestError) {
-      setChatError(requestError.message);
-    }
-  }
-
-  async function loadChat(id = conversationId) {
-    if (!id) return;
-    try {
-      const result = await apiRequest(`/chat/conversations/${id}/messages`);
-      setMessages(result.messages);
-      setChatError("");
-    } catch (requestError) {
-      setChatError(requestError.message);
-    }
-  }
-
-  async function sendChat(event) {
-    event.preventDefault();
-    if (!conversationId || !chatMessage.trim()) return;
-    try {
-      await apiRequest(`/chat/conversations/${conversationId}/messages`, {
-        method: "POST",
-        body: JSON.stringify({ message: chatMessage }),
-      });
-      setChatMessage("");
-      await loadChat();
-    } catch (requestError) {
-      setChatError(requestError.message);
-    }
-  }
-
-  async function reportChat() {
-    if (!conversationId || !reportReason.trim()) {
-      setChatError("Enter a reason to report this chat.");
-      return;
-    }
-    try {
-      await apiRequest(`/chat/conversations/${conversationId}/report`, {
-        method: "POST",
-        body: JSON.stringify({ reason: reportReason }),
-      });
-      setChatStarted("Chat reported for moderator review.");
-      setChatError("");
-    } catch (requestError) {
-      setChatError(requestError.message);
-    }
-  }
-
-  async function blockChat() {
-    if (!conversationId) return;
-    try {
-      await apiRequest(`/chat/conversations/${conversationId}/block`, { method: "POST" });
-      setChatStarted("This chat was blocked.");
-      setChatError("");
+      navigate(`/chats?conversation=${encodeURIComponent(result.conversationId)}`);
     } catch (requestError) {
       setChatError(requestError.message);
     }
@@ -720,10 +724,7 @@ function ItemCard({ item }) {
       <ItemPhoto item={item} />
       <h2>{item.title}</h2>
       <p className="item-description">{item.description}</p>
-      <div className="item-meta">
-        <span>⌖ {item.location}</span>
-        <span>{new Date(item.event_date).toLocaleDateString()}</span>
-      </div>
+      <ItemDetails item={item} />
       {item.public_name || item.public_contact ? (
         <p className="public-contact-note">
           <b>Public contact:</b> {item.public_name ? `${item.public_name} · ` : ""}{item.public_contact || "Nickname only"}
@@ -735,23 +736,7 @@ function ItemCard({ item }) {
           <button className="button button-light" type="button" onClick={startChat}>Chat privately</button>
         </div>
         <p className="chat-note">Guest chat access may be lost if browser data is cleared or you change devices. Do not share sensitive personal details.</p>
-        {conversationId ? (
-          <div className="chat-panel">
-            <button className="button button-light" type="button" onClick={() => loadChat()}>Refresh messages</button>
-            {messages.map((message) => <p key={message.id}><b>{message.sender_kind}:</b> {message.message}</p>)}
-            <form onSubmit={sendChat}>
-              <label>Message<textarea value={chatMessage} onChange={(event) => setChatMessage(event.target.value)} rows="2" maxLength="2000" /></label>
-              <button className="button button-dark" type="submit">Send</button>
-            </form>
-            <label>Report reason<input value={reportReason} onChange={(event) => setReportReason(event.target.value)} maxLength="1000" /></label>
-            <div className="chat-report-actions">
-              <button className="button button-light" type="button" onClick={reportChat}>Report chat</button>
-              <button className="button button-light" type="button" onClick={blockChat}>Block participant</button>
-            </div>
-          </div>
-        ) : null}
         <ErrorMessage>{chatError}</ErrorMessage>
-        <SuccessMessage>{chatStarted}</SuccessMessage>
         <button className="text-button" type="button" onClick={() => setReportListingOpen((open) => !open)}>
           {reportListingOpen ? "Cancel listing report" : "Report listing"}
         </button>
@@ -780,15 +765,26 @@ function BrowsePage() {
 
   useEffect(() => {
     let active = true;
-    setLoading(true);
-    setError("");
     const search = new URLSearchParams();
     if (query) search.set("q", query);
-    apiRequest(`/items?${search}`)
-      .then(({ items: results }) => active && setItems(results))
-      .catch((requestError) => active && setError(requestError.message))
-      .finally(() => active && setLoading(false));
-    return () => { active = false; };
+    setLoading(true);
+    setError("");
+    async function loadItems() {
+      try {
+        const { items: results } = await apiRequest(`/items?${search}`);
+        if (active) setItems(results);
+      } catch (requestError) {
+        if (active) setError(requestError.message);
+      } finally {
+        if (active) setLoading(false);
+      }
+    }
+    loadItems();
+    const stopRefreshing = subscribeToVisibleInterval(loadItems, 15000);
+    return () => {
+      active = false;
+      stopRefreshing();
+    };
   }, [query]);
 
   function setParam(key, value) {
@@ -913,6 +909,20 @@ function ReportPage() {
     }
   }, [cameraOpen]);
 
+  useEffect(() => {
+    if (!cameraOpen) return undefined;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    function closeOnEscape(event) {
+      if (event.key === "Escape") closeCamera();
+    }
+    window.addEventListener("keydown", closeOnEscape);
+    return () => {
+      window.removeEventListener("keydown", closeOnEscape);
+      document.body.style.overflow = previousOverflow;
+    };
+  }, [cameraOpen]);
+
   useEffect(() => () => {
     cameraStream.current?.getTracks().forEach((track) => track.stop());
   }, []);
@@ -1034,6 +1044,10 @@ function ReportPage() {
   function submitReport(event) {
     event.preventDefault();
     if (!isCurrentStepValid(event.currentTarget)) return;
+    if (step < 2) {
+      setStep((currentStep) => currentStep + 1);
+      return;
+    }
     closeCamera();
     setError("");
     setConfirmOpen(true);
@@ -1125,7 +1139,7 @@ function ReportPage() {
             </label>
             <button className="button button-light photo-camera-button" type="button" onClick={openCamera}>Take a photo with camera</button>
             {cameraOpen ? (
-              <div className="camera-panel">
+              <div className="camera-panel" role="dialog" aria-modal="true" aria-label="Camera">
                 <video ref={videoElement} autoPlay playsInline muted aria-label="Live camera preview" onLoadedMetadata={() => setCameraReady(true)} />
                 <div className="camera-actions">
                   <button className="button button-dark" type="button" onClick={capturePhoto} disabled={!cameraReady}>Capture photo</button>
@@ -1247,7 +1261,7 @@ function ManagedReport({ report }) {
         <div>
           <span className={`item-type ${item.type}`}>{item.type}</span>
           <h2>{item.title}</h2>
-          <p>{item.category} · {item.location} · {itemStatusLabels[item.status] || item.status} · {itemStatusLabels[item.moderation_status] || item.moderation_status}</p>
+          <p>{item.category} · {itemStatusLabels[item.status] || item.status} · {itemStatusLabels[item.moderation_status] || item.moderation_status}</p>
         </div>
         <div className="owner-listing-actions">
           {item.status === "open" && item.moderation_status !== "removed" ? (
@@ -1263,6 +1277,7 @@ function ManagedReport({ report }) {
           ) : null}
         </div>
       </div>
+      <ItemDetails item={item} />
       {item.moderation_status === "rejected" && item.moderation_reason ? <p className="form-message error-message">Moderator feedback: {item.moderation_reason}</p> : null}
       {latestRevision ? (
         <p className={latestRevision.status === "rejected" ? "form-message error-message" : "privacy-note"}>
@@ -1311,8 +1326,11 @@ function ManagePage() {
     let active = true;
     if (authLoading) return () => { active = false; };
 
-    async function loadReports() {
-      setLoading(true);
+    let refreshing = false;
+    async function loadReports(showLoading = false) {
+      if (refreshing) return;
+      refreshing = true;
+      if (showLoading) setLoading(true);
       setError("");
       try {
         const allReports = [];
@@ -1353,10 +1371,15 @@ function ManagePage() {
         if (active) setError(`Could not read saved report access: ${requestError.message}`);
       } finally {
         if (active) setLoading(false);
+        refreshing = false;
       }
     }
-    loadReports();
-    return () => { active = false; };
+    loadReports(true);
+    const stopRefreshing = subscribeToVisibleInterval(loadReports, 15000);
+    return () => {
+      active = false;
+      stopRefreshing();
+    };
   }, [authLoading, user]);
 
   return (
@@ -1388,35 +1411,221 @@ function ManagePage() {
 
 function ChatConversation({ conversation, onChanged }) {
   const [messages, setMessages] = useState([]);
+  const messagesEndRef = useRef(null);
+  const shouldScrollToLatest = useRef(true);
+  const messageLoadSequence = useRef(0);
+  const videoElement = useRef(null);
+  const cameraStream = useRef(null);
+  const cameraRequest = useRef(0);
   const [message, setMessage] = useState("");
+  const [photo, setPhoto] = useState(null);
+  const [photoError, setPhotoError] = useState("");
+  const [photoPreview, setPhotoPreview] = useState("");
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const [cameraReady, setCameraReady] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [reportChatOpen, setReportChatOpen] = useState(false);
   const [reportReason, setReportReason] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [saving, setSaving] = useState(false);
 
   async function loadMessages() {
+    const requestId = ++messageLoadSequence.current;
     setError("");
     try {
-      const result = await apiRequest(`/chat/conversations/${conversation.id}/messages`);
-      setMessages(result.messages);
+      const result = await apiRequest(`/chat/conversations/${conversation.id}/messages`, {
+        headers: conversation.managementToken ? { "X-Management-Token": conversation.managementToken } : {},
+      });
+      if (requestId !== messageLoadSequence.current) return;
+      const messagesPanel = messagesEndRef.current?.parentElement;
+      const isNearLatest = !messagesPanel || messagesPanel.scrollHeight - messagesPanel.clientHeight - messagesPanel.scrollTop < 80;
+      setMessages((previous) => {
+        const unchanged = previous.length === result.messages.length && previous.every((entry, index) => {
+          const updated = result.messages[index];
+          return entry.id === updated.id
+            && entry.message === updated.message
+            && entry.photo_url === updated.photo_url
+            && entry.is_own === updated.is_own;
+        });
+        if (unchanged) return previous;
+        shouldScrollToLatest.current = previous.length === 0 || isNearLatest;
+        return result.messages;
+      });
     } catch (requestError) {
-      setError(requestError.message);
+      if (requestId === messageLoadSequence.current) setError(requestError.message);
     }
   }
 
-  useEffect(() => { loadMessages(); }, [conversation.id]);
+  function scrollToLatestMessage() {
+    if (!shouldScrollToLatest.current) return;
+    const messagesPanel = messagesEndRef.current?.parentElement;
+    if (messagesPanel) messagesPanel.scrollTop = messagesPanel.scrollHeight;
+    shouldScrollToLatest.current = false;
+  }
+
+  useEffect(() => {
+    let active = true;
+    loadMessages();
+    const stopRefreshing = subscribeToVisibleInterval(() => {
+      if (active) return loadMessages();
+    }, 3000);
+    return () => {
+      active = false;
+      messageLoadSequence.current += 1;
+      stopRefreshing();
+    };
+  }, [conversation.id]);
+  useEffect(() => { scrollToLatestMessage(); }, [messages]);
+  useEffect(() => {
+    if (!photo) {
+      setPhotoPreview("");
+      return undefined;
+    }
+    const previewUrl = URL.createObjectURL(photo);
+    setPhotoPreview(previewUrl);
+    return () => URL.revokeObjectURL(previewUrl);
+  }, [photo]);
+  useEffect(() => {
+    if (cameraOpen && videoElement.current && cameraStream.current) {
+      videoElement.current.srcObject = cameraStream.current;
+    }
+  }, [cameraOpen]);
+  useEffect(() => {
+    if (!cameraOpen) return undefined;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    function closeOnEscape(event) {
+      if (event.key === "Escape") closeCamera();
+    }
+    window.addEventListener("keydown", closeOnEscape);
+    return () => {
+      window.removeEventListener("keydown", closeOnEscape);
+      document.body.style.overflow = previousOverflow;
+    };
+  }, [cameraOpen]);
+  useEffect(() => {
+    if (!settingsOpen) return undefined;
+    function closeOnEscape(event) {
+      if (event.key !== "Escape") return;
+      if (reportChatOpen) {
+        closeReportDialog();
+      } else {
+        setSettingsOpen(false);
+      }
+    }
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [settingsOpen, reportChatOpen]);
+  useEffect(() => () => {
+    cameraRequest.current += 1;
+    cameraStream.current?.getTracks().forEach((track) => track.stop());
+  }, []);
+
+  function closeCamera() {
+    cameraRequest.current += 1;
+    cameraStream.current?.getTracks().forEach((track) => track.stop());
+    cameraStream.current = null;
+    setCameraOpen(false);
+    setCameraReady(false);
+  }
+
+  function handlePhotoSelection(selected) {
+    setPhotoError("");
+    if (!photoTypes.includes(selected.type)) {
+      setPhotoError("Choose a JPG, PNG, or WebP image.");
+      setPhoto(null);
+      return false;
+    }
+    if (selected.size > maxPhotoSize) {
+      setPhotoError("This photo is larger than 5 MB. Choose a smaller image.");
+      setPhoto(null);
+      return false;
+    }
+    setPhoto(selected);
+    return true;
+  }
+
+  function choosePhoto(event) {
+    const selected = event.target.files?.[0];
+    event.target.value = "";
+    if (!selected) return;
+    handlePhotoSelection(selected);
+  }
+
+  async function openCamera() {
+    setPhotoError("");
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setPhotoError("Camera capture is not available in this browser. Attach a photo instead.");
+      return;
+    }
+    const requestId = ++cameraRequest.current;
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: "environment" } },
+        audio: false,
+      });
+      if (requestId !== cameraRequest.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      cameraStream.current = stream;
+      setCameraOpen(true);
+      setCameraReady(false);
+    } catch (cameraError) {
+      if (requestId !== cameraRequest.current) return;
+      const message = cameraError.name === "NotAllowedError"
+        ? "Camera access was denied. Allow camera access in your browser settings or attach a photo instead."
+        : cameraError.name === "NotFoundError"
+          ? "No camera was found on this device. Attach a photo instead."
+          : `Could not open the camera: ${cameraError.message || "Check camera permissions and try again."}`;
+      setPhotoError(message);
+    }
+  }
+
+  function capturePhoto() {
+    const video = videoElement.current;
+    if (!video?.videoWidth || !video.videoHeight) {
+      setPhotoError("The camera is not ready yet. Wait a moment and try again.");
+      return;
+    }
+    const maxDimension = 1600;
+    const scale = Math.min(1, maxDimension / Math.max(video.videoWidth, video.videoHeight));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(video.videoWidth * scale);
+    canvas.height = Math.round(video.videoHeight * scale);
+    const context = canvas.getContext("2d");
+    if (!context) {
+      setPhotoError("Could not capture the photo. Please try again.");
+      return;
+    }
+    context.drawImage(video, 0, 0, canvas.width, canvas.height);
+    canvas.toBlob((blob) => {
+      if (!blob) {
+        setPhotoError("Could not capture the photo. Please try again.");
+        return;
+      }
+      const capturedPhoto = new File([blob], "chat-photo.jpg", { type: "image/jpeg" });
+      if (handlePhotoSelection(capturedPhoto)) closeCamera();
+    }, "image/jpeg", 0.9);
+  }
 
   async function sendMessage(event) {
     event.preventDefault();
-    if (!message.trim()) return;
+    if (!message.trim() && !photo) return;
     setSaving(true);
     setError("");
     try {
+      const body = new FormData();
+      body.append("message", message.trim());
+      if (photo) body.append("photo", photo);
       await apiRequest(`/chat/conversations/${conversation.id}/messages`, {
         method: "POST",
-        body: JSON.stringify({ message }),
+        body,
+        headers: conversation.managementToken ? { "X-Management-Token": conversation.managementToken } : {},
       });
       setMessage("");
+      setPhoto(null);
       await loadMessages();
       onChanged();
     } catch (requestError) {
@@ -1439,9 +1648,16 @@ function ChatConversation({ conversation, onChanged }) {
       await apiRequest(`/chat/conversations/${conversation.id}/${action}`, {
         method: "POST",
         ...(action === "report" ? { body: JSON.stringify({ reason }) } : {}),
+        headers: conversation.managementToken ? { "X-Management-Token": conversation.managementToken } : {},
       });
-      setNotice(action === "report" ? "Chat reported to moderators." : "This conversation was blocked.");
+      setNotice(action === "report"
+        ? "Chat reported to moderators."
+        : action === "resolve"
+          ? "The listing is marked as resolved."
+          : "This conversation was blocked.");
       setReportReason("");
+      setReportChatOpen(false);
+      setSettingsOpen(false);
       await loadMessages();
       onChanged();
     } catch (requestError) {
@@ -1451,36 +1667,179 @@ function ChatConversation({ conversation, onChanged }) {
     }
   }
 
+  function closeReportDialog() {
+    setReportChatOpen(false);
+    setReportReason("");
+    setError("");
+  }
+
   return (
-    <article className="managed-card chat-conversation">
-      <div className="managed-heading">
-        <div><h2>{conversation.title}</h2><p>{conversation.participant_role} · Updated {new Date(conversation.updated_at).toLocaleString()}</p></div>
-        <span className={`status-badge ${conversation.status}`}>{conversation.status}</span>
-      </div>
-      <div className="reported-chat-messages">
-        {!messages.length ? <p className="empty-inline">No messages yet.</p> : null}
-        {messages.map((entry) => <p key={entry.id}><b>{entry.sender_kind === "management" ? "Listing owner" : entry.sender_kind}:</b> {entry.message}</p>)}
-      </div>
-      {conversation.status !== "blocked" ? (
-        <>
-          <form onSubmit={sendMessage}>
-            <label>Message<textarea value={message} onChange={(event) => setMessage(event.target.value)} maxLength="2000" rows="2" required /></label>
-            <button className="button button-dark" type="submit" disabled={saving}>Send message</button>
-          </form>
-          <label>Report reason<input value={reportReason} onChange={(event) => setReportReason(event.target.value)} maxLength="1000" /></label>
-          <div className="edit-report-actions">
-            <button className="button button-light" type="button" disabled={saving} onClick={() => performChatAction("report")}>Report chat</button>
-            <button className="button button-light" type="button" disabled={saving} onClick={() => performChatAction("block")}>Block participant</button>
+    <main className="chat-page-fullscreen">
+      <section className="chat-thread">
+        <header className="chat-thread-header">
+          <Link className="chat-back-link" to="/chats" aria-label="Back to all chats">← <span>All chats</span></Link>
+          <ChatThumbnail item={conversation} className="chat-thread-thumbnail" />
+          <div className="chat-thread-heading">
+            <h1>{conversation.title}</h1>
+            <p>{conversation.public_name ? `Reported by ${conversation.public_name}` : "Reporter nickname not provided"}</p>
           </div>
-        </>
-      ) : <p className="privacy-note">This conversation is blocked.</p>}
-      <ErrorMessage>{error}</ErrorMessage>
-      <SuccessMessage>{notice}</SuccessMessage>
-    </article>
+          <button
+            className="chat-details-trigger"
+            type="button"
+            aria-label="Open conversation details and options"
+            aria-expanded={settingsOpen}
+            aria-controls={`chat-details-${conversation.id}`}
+            onClick={() => setSettingsOpen((open) => !open)}
+          >
+            <ConversationOptionsIcon />
+          </button>
+        </header>
+        <div className="chat-thread-messages" aria-live="polite">
+          {!messages.length ? <p className="chat-empty">No messages yet. Send a message to start the conversation.</p> : null}
+          {messages.map((entry) => (
+            <p className={`chat-message ${entry.is_own ? "chat-message-own" : "chat-message-other"}`} key={entry.id}>
+              <b>{entry.is_own ? "You" : entry.sender_kind === "management" ? "Listing owner" : entry.sender_kind === "guest" ? "Guest" : "Account"}</b>
+              {entry.message ? <span>{entry.message}</span> : null}
+              {entry.photo_url ? <img src={itemPhotoUrl(entry.photo_url)} alt="Photo shared in chat" loading="lazy" onLoad={scrollToLatestMessage} /> : null}
+              <small>{new Date(entry.created_at).toLocaleString()}</small>
+            </p>
+          ))}
+          <div ref={messagesEndRef} />
+        </div>
+        {!settingsOpen ? (
+          <div className="chat-thread-feedback">
+            <ErrorMessage>{error}</ErrorMessage>
+            <SuccessMessage>{notice}</SuccessMessage>
+          </div>
+        ) : null}
+        {conversation.status !== "blocked" ? (
+          <footer className="chat-thread-composer">
+            {photo ? (
+              <div className="chat-photo-preview">
+                <img src={photoPreview} alt={`Preview of ${photo.name}`} />
+                <span>{photo.name}</span>
+                <button className="text-button" type="button" onClick={() => setPhoto(null)}>Remove</button>
+              </div>
+            ) : null}
+            {photoError ? <ErrorMessage>{photoError}</ErrorMessage> : null}
+            <form onSubmit={sendMessage}>
+              <label className="button button-light chat-photo-attach" aria-label="Attach a photo" title="Attach a photo">
+                <PhotoIcon />
+                <input className="sr-only" type="file" accept="image/jpeg,image/png,image/webp" aria-label="Attach a photo" onChange={choosePhoto} />
+              </label>
+              <button className="button button-light chat-camera-trigger" type="button" onClick={openCamera} aria-label="Take a photo with camera" title="Take a photo with camera">
+                <CameraIcon />
+              </button>
+              <label className="sr-only" htmlFor={`chat-message-${conversation.id}`}>Message</label>
+              <textarea id={`chat-message-${conversation.id}`} value={message} onChange={(event) => setMessage(event.target.value)} maxLength="2000" rows="1" placeholder="Write a message…" />
+              <button className="button button-dark chat-send-button" type="submit" disabled={saving || (!message.trim() && !photo)} aria-label={saving ? "Sending message" : "Send message"} title={saving ? "Sending message" : "Send message"}>
+                <SendIcon />
+              </button>
+            </form>
+            {cameraOpen ? (
+              <div className="camera-panel" role="dialog" aria-modal="true" aria-label="Chat camera">
+                <video ref={videoElement} autoPlay playsInline muted aria-label="Live camera preview" onLoadedMetadata={() => setCameraReady(true)} />
+                <div className="camera-actions">
+                  <button className="button button-dark" type="button" onClick={capturePhoto} disabled={!cameraReady}>Capture photo</button>
+                  <button className="button button-light" type="button" onClick={closeCamera}>Close camera</button>
+                </div>
+              </div>
+            ) : null}
+          </footer>
+        ) : <p className="chat-blocked-note">This conversation is blocked.</p>}
+      </section>
+      {settingsOpen ? (
+        <div className="chat-details-overlay">
+          <button className="chat-details-backdrop" type="button" aria-label="Close conversation details" onClick={() => setSettingsOpen(false)} />
+          <aside
+            className="chat-details-sidebar"
+            id={`chat-details-${conversation.id}`}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby={reportChatOpen ? `chat-report-title-${conversation.id}` : `chat-details-title-${conversation.id}`}
+          >
+            {reportChatOpen ? (
+              <section className="chat-report-sidebar-view">
+                <div className="chat-details-sidebar-header">
+                  <button className="chat-details-back" type="button" onClick={closeReportDialog}>
+                    <span aria-hidden="true">←</span> Back to details
+                  </button>
+                  <h2 id={`chat-report-title-${conversation.id}`}>Report this chat</h2>
+                </div>
+                <p>Tell moderators why this conversation should be reviewed.</p>
+                <form
+                  className="chat-report-sidebar-form"
+                  onSubmit={(event) => { event.preventDefault(); performChatAction("report"); }}
+                >
+                  <label>Reason for report
+                    <textarea autoFocus value={reportReason} onChange={(event) => setReportReason(event.target.value)} maxLength="1000" rows="4" required />
+                  </label>
+                  <ErrorMessage>{error}</ErrorMessage>
+                  <div className="chat-details-actions">
+                    <button className="button button-light" type="button" disabled={saving} onClick={closeReportDialog}>Cancel</button>
+                    <button className="button button-dark" type="submit" disabled={saving}>{saving ? "Reporting…" : "Submit report"}</button>
+                  </div>
+                </form>
+              </section>
+            ) : (
+              <>
+                <div className="chat-details-sidebar-header">
+                  <button className="chat-details-back" type="button" onClick={() => setSettingsOpen(false)}>
+                    <span aria-hidden="true">←</span> Back to chat
+                  </button>
+                  <h2 id={`chat-details-title-${conversation.id}`}>Conversation details</h2>
+                </div>
+                <div className="chat-details-item">
+                  <ChatThumbnail item={conversation} className="chat-details-thumbnail" />
+                  <div>
+                    <b>{conversation.type}</b>
+                    <span>{conversation.category}</span>
+                  </div>
+                </div>
+                <ItemDetails item={conversation} />
+                {conversation.description ? <p className="chat-details-description">{conversation.description}</p> : null}
+                <p className="chat-details-participant">{conversation.participant_role} · Updated {new Date(conversation.updated_at).toLocaleString()}</p>
+                <p className="chat-details-status"><b>Conversation status</b><span className={`status-badge ${conversation.status}`}>{conversation.status}</span></p>
+                <p className="chat-details-status"><b>Listing status</b><span className={`status-badge ${conversation.item_status}`}>{itemStatusLabels[conversation.item_status] || conversation.item_status}</span></p>
+                {conversation.status !== "blocked" || (conversation.participant_role === "listing owner" && conversation.item_status === "open") ? (
+                  <section className="chat-details-options" aria-labelledby={`chat-options-title-${conversation.id}`}>
+                    <h3 id={`chat-options-title-${conversation.id}`}>Conversation options</h3>
+                    <div className="chat-details-actions">
+                      {conversation.status !== "blocked" ? (
+                        <>
+                          <button
+                            className="button button-light"
+                            type="button"
+                            disabled={saving}
+                            onClick={() => { setError(""); setNotice(""); setReportReason(""); setReportChatOpen(true); }}
+                          >
+                            Report chat
+                          </button>
+                          <button className="button button-light" type="button" disabled={saving} onClick={() => performChatAction("block")}>Block participant</button>
+                        </>
+                      ) : null}
+                      {conversation.participant_role === "listing owner" && conversation.item_status === "open" ? (
+                        <button className="button button-dark" type="button" disabled={saving} onClick={() => performChatAction("resolve")}>
+                          {saving ? "Marking resolved…" : "Mark item as resolved"}
+                        </button>
+                      ) : null}
+                    </div>
+                  </section>
+                ) : <p className="privacy-note">This conversation is blocked.</p>}
+                <ErrorMessage>{error}</ErrorMessage>
+                <SuccessMessage>{notice}</SuccessMessage>
+              </>
+            )}
+          </aside>
+        </div>
+      ) : null}
+    </main>
   );
 }
 
 function ChatsPage() {
+  const [params] = useSearchParams();
+  const selectedId = params.get("conversation");
   const [conversations, setConversations] = useState([]);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
@@ -1488,17 +1847,22 @@ function ChatsPage() {
 
   useEffect(() => {
     let active = true;
+    let refreshing = false;
     async function loadConversations() {
-      setLoading(true);
+      if (refreshing) return;
+      refreshing = true;
       setError("");
       try {
         const result = await apiRequest("/chat/conversations");
         const saved = JSON.parse(localStorage.getItem(managedItemsKey) || "{}");
         const legacyResults = await Promise.all(Object.entries(saved).map(async ([, managementToken]) => {
           try {
-            return await apiRequest("/chat/conversations", {
+            const result = await apiRequest("/chat/conversations", {
               headers: { "X-Management-Token": managementToken },
             });
+            return {
+              conversations: result.conversations.map((conversation) => ({ ...conversation, managementToken })),
+            };
           } catch (requestError) {
             return { error: requestError.message, conversations: [] };
           }
@@ -1514,24 +1878,56 @@ function ChatsPage() {
         if (active) setError(requestError.message);
       } finally {
         if (active) setLoading(false);
+        refreshing = false;
       }
     }
     loadConversations();
-    return () => { active = false; };
+    const stopRefreshing = subscribeToVisibleInterval(loadConversations, 10000);
+    return () => {
+      active = false;
+      stopRefreshing();
+    };
   }, [refreshKey]);
+
+  if (selectedId) {
+    const conversation = conversations.find((entry) => String(entry.id) === selectedId);
+    if (loading) {
+      return <main className="chat-page-fullscreen"><p className="chat-loading">Loading conversation…</p></main>;
+    }
+    if (conversation) {
+      return <ChatConversation conversation={conversation} onChanged={() => setRefreshKey((current) => current + 1)} />;
+    }
+    return (
+      <main className="chat-page-fullscreen">
+        <div className="chat-missing-thread">
+          <p>{error || "This conversation is not available in your Chats inbox."}</p>
+          <Link className="button button-dark" to="/chats">Back to all chats</Link>
+        </div>
+      </main>
+    );
+  }
 
   return (
     <main className="feature-page page-width">
       <PageIntro label="Private conversations" description="Chats are private between the listing owner and the interested person. Moderators can access a conversation only after it is reported.">
         Your Chats
       </PageIntro>
-      <p className="privacy-note">Guest chats stay available in this browser. You may lose access if browser data is cleared or you change devices before signing in.</p>
       <ErrorMessage>{error}</ErrorMessage>
       {loading ? <p className="empty-state">Loading your chats…</p> : null}
       {!loading && !conversations.length ? <div className="empty-state"><b>No conversations yet.</b><Link className="text-link" to="/browse">Browse listings <ArrowIcon /></Link></div> : null}
-      <div className="managed-list">
+      <div className="chat-inbox-list">
         {conversations.map((conversation) => (
-          <ChatConversation key={conversation.id} conversation={conversation} onChanged={() => setRefreshKey((current) => current + 1)} />
+          <Link className="chat-inbox-item" key={conversation.id} to={`/chats?conversation=${encodeURIComponent(conversation.id)}`}>
+            <ChatThumbnail item={conversation} className="chat-inbox-thumbnail" />
+            <span className="chat-inbox-content">
+              <span className="chat-inbox-item-heading">
+                <b>{conversation.title}</b>
+                <span className={`status-badge ${conversation.status}`}>{conversation.status}</span>
+              </span>
+              <span className="chat-inbox-reporter">{conversation.public_name ? `Reported by ${conversation.public_name}` : "Reporter nickname not provided"}</span>
+              <span className="chat-inbox-meta">{conversation.participant_role} · {conversation.location} · {new Date(conversation.updated_at).toLocaleString()}</span>
+            </span>
+          </Link>
         ))}
       </div>
     </main>
@@ -1649,9 +2045,10 @@ function ListingModerationCard({ item, token, onChanged }) {
           <span className={`item-type ${item.type}`}>{item.type}</span>
           <span className={`status-badge ${item.moderation_status}`}>{itemStatusLabels[item.moderation_status]}</span>
           <h2>{item.title}</h2>
-          <p>{item.category} · {item.location} · {new Date(item.event_date).toLocaleDateString()}</p>
+          <p>{item.category}</p>
         </div>
       </div>
+      <ItemDetails item={item} />
       <p>{item.description}</p>
       <ItemPhoto item={item} />
       {item.owner_uid ? <p className="private-contact">Account ID: <code>{item.owner_uid}</code></p> : <p className="private-contact">Legacy listing without a linked account.</p>}
@@ -1820,7 +2217,10 @@ function ChatReportCard({ report, token, onChanged }) {
       ) : (
         <div className="reported-chat-messages">
           {messages.map((message) => (
-            <p key={message.id}><b>{message.sender_kind}:</b> {message.message}</p>
+            <p key={message.id}>
+              <b>{message.sender_kind}:</b> {message.message}
+              {message.photo_url ? <img src={itemPhotoUrl(message.photo_url)} alt="Photo shared in chat" loading="lazy" /> : null}
+            </p>
           ))}
           <div className="edit-report-actions">
             <button className="button button-light" type="button" disabled={saving} onClick={() => closeReport("dismissed")}>Dismiss report</button>
@@ -1860,9 +2260,10 @@ function ListingReportCard({ report, token, onChanged }) {
           <span className={`item-type ${report.type}`}>{report.type}</span>
           <span className={`status-badge ${report.moderation_status}`}>{itemStatusLabels[report.moderation_status]}</span>
           <h2>{report.title}</h2>
-          <p>{report.category} · {report.location} · Reported {new Date(report.created_at).toLocaleString()}</p>
+          <p>{report.category} · Reported {new Date(report.created_at).toLocaleString()}</p>
         </div>
       </div>
+      <ItemDetails item={report} />
       <p>{report.description}</p>
       <ItemPhoto item={report} />
       <p><b>Report reason:</b> {report.reason}</p>
@@ -1891,12 +2292,15 @@ function StaffDashboardPage() {
 
   useEffect(() => {
     let active = true;
-    async function loadDashboard() {
+    let refreshing = false;
+    async function loadDashboard(showLoading = true) {
+      if (refreshing) return;
       if (!token) {
         navigate("/staff/login", { replace: true });
         return;
       }
-      setLoading(true);
+      refreshing = true;
+      if (showLoading) setLoading(true);
       try {
         const session = await staffRequest("/staff/auth/session", token);
         if (tab === "listings") {
@@ -1926,10 +2330,15 @@ function StaffDashboardPage() {
         }
       } finally {
         if (active) setLoading(false);
+        refreshing = false;
       }
     }
     loadDashboard();
-    return () => { active = false; };
+    const stopRefreshing = subscribeToVisibleInterval(() => loadDashboard(false), 10000);
+    return () => {
+      active = false;
+      stopRefreshing();
+    };
   }, [token, tab, listingStatus, refreshKey, navigate]);
 
   async function logout() {
@@ -2018,9 +2427,71 @@ function NotFoundPage() {
 }
 
 export default function App() {
+  const location = useLocation();
+  const isFullScreenChat = location.pathname === "/chats" && new URLSearchParams(location.search).has("conversation");
+
+  useEffect(() => {
+    let viewportHeightBeforeKeyboard = window.visualViewport?.height || window.innerHeight;
+    let scrollYBeforeKeyboard = window.scrollY;
+    let focusedTextInput = false;
+    let keyboardOpen = false;
+    let resetTimer;
+    let focusFrame;
+
+    function isTextInput(element) {
+      return element instanceof HTMLElement && (
+        element.isContentEditable ||
+        element.matches("textarea, [contenteditable='true'], input:not([type='button']):not([type='submit']):not([type='reset']):not([type='checkbox']):not([type='radio']):not([type='file']):not([type='color']):not([type='range'])")
+      );
+    }
+
+    function resetViewportAfterKeyboard() {
+      const currentHeight = window.visualViewport?.height || window.innerHeight;
+      const heightDifference = viewportHeightBeforeKeyboard - currentHeight;
+      if (!keyboardOpen && focusedTextInput && heightDifference > 120) {
+        keyboardOpen = true;
+      } else if (keyboardOpen && heightDifference < 160) {
+        keyboardOpen = false;
+        resetTimer = window.setTimeout(() => window.scrollTo(0, scrollYBeforeKeyboard), 50);
+      }
+    }
+
+    function onFocusIn(event) {
+      if (!isTextInput(event.target)) return;
+      window.clearTimeout(resetTimer);
+      if (!keyboardOpen) {
+        viewportHeightBeforeKeyboard = window.visualViewport?.height || window.innerHeight;
+        scrollYBeforeKeyboard = window.scrollY;
+      }
+      focusedTextInput = true;
+    }
+
+    function onFocusOut(event) {
+      if (!isTextInput(event.target)) return;
+      focusFrame = window.requestAnimationFrame(() => {
+        focusedTextInput = isTextInput(document.activeElement);
+        resetViewportAfterKeyboard();
+      });
+    }
+
+    const viewport = window.visualViewport;
+    viewport?.addEventListener("resize", resetViewportAfterKeyboard);
+    window.addEventListener("resize", resetViewportAfterKeyboard);
+    window.addEventListener("focusin", onFocusIn);
+    window.addEventListener("focusout", onFocusOut);
+    return () => {
+      viewport?.removeEventListener("resize", resetViewportAfterKeyboard);
+      window.removeEventListener("resize", resetViewportAfterKeyboard);
+      window.removeEventListener("focusin", onFocusIn);
+      window.removeEventListener("focusout", onFocusOut);
+      window.cancelAnimationFrame(focusFrame);
+      window.clearTimeout(resetTimer);
+    };
+  }, []);
+
   return (
     <>
-      <Header />
+      {!isFullScreenChat ? <Header /> : null}
       <Routes>
         <Route path="/" element={<HomePage />} />
         <Route path="/browse" element={<BrowsePage />} />
@@ -2033,7 +2504,7 @@ export default function App() {
         <Route path="/staff" element={<StaffDashboardPage />} />
         <Route path="*" element={<NotFoundPage />} />
       </Routes>
-      <Footer />
+      {!isFullScreenChat ? <Footer /> : null}
     </>
   );
 }

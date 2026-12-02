@@ -8,6 +8,7 @@ const {
 } = require("../lib/firebaseAuth");
 const { canManageItem } = require("../lib/managementAuthorization");
 const { isItemCategory } = require("../lib/itemCategories");
+const resolveItem = require("../lib/resolveItem");
 
 const router = express.Router();
 router.use(optionalFirebaseUser, requireVerifiedEmailIfPresent, requireNotSuspendedIfPresent);
@@ -143,17 +144,7 @@ router.patch("/:id/resolve", asyncHandler(async (req, res) => {
   const item = await findManagedItem(id, req.get("x-management-token"), req);
   if (!item) return res.status(404).json({ error: "Managed item not found." });
   const result = await transaction(async (connection) => {
-    const [updated] = await connection.execute(
-      "UPDATE items SET status = 'resolved' WHERE id = ? AND status = 'open' AND moderation_status = 'published'",
-      [id],
-    );
-    if (!updated.affectedRows) return false;
-    await connection.execute(
-      `UPDATE listing_revisions SET status = 'rejected', moderation_reason = 'Listing was resolved by its owner.'
-       WHERE item_id = ? AND status = 'pending_review'`,
-      [id],
-    );
-    return true;
+    return resolveItem(connection, id);
   });
   if (!result) return res.status(409).json({ error: "Only an open published listing can be marked resolved." });
   res.json({ item: { id, status: "resolved" } });

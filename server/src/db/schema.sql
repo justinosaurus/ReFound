@@ -116,6 +116,7 @@ CREATE TABLE IF NOT EXISTS chat_messages (
   sender_kind ENUM('guest', 'account', 'management') NOT NULL,
   sender_key_hash CHAR(64) NOT NULL,
   message TEXT NOT NULL,
+  photo_url VARCHAR(255) NULL,
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
   KEY idx_chat_messages_conversation (conversation_id, created_at),

@@ -1,6 +1,10 @@
 const crypto = require("node:crypto");
 const express = require("express");
+const fs = require("node:fs/promises");
+const path = require("node:path");
 const pool = require("../config/db");
+const { photoUpload, validPhoto } = require("../lib/photoUpload");
+const resolveItem = require("../lib/resolveItem");
 const { requireStaff } = require("./staffAuth");
 const { optionalFirebaseUser, requireNotSuspendedIfPresent } = require("../lib/firebaseAuth");
 
@@ -153,12 +157,13 @@ router.get("/conversations", asyncHandler(async (req, res) => {
     ? `management:${hash(managementToken)}`
     : "";
   const [rows] = await pool.execute(
-    `SELECT c.id, c.item_id, c.status, c.updated_at, i.title, i.type,
-            CASE WHEN c.owner_key = ? THEN 'listing owner' ELSE 'interested person' END AS participant_role
+    `SELECT c.id, c.item_id, c.status, c.updated_at, i.status AS item_status, i.title, i.type, i.category, i.description,
+            i.public_name, i.location, i.event_date, i.photo_url,
+            CASE WHEN c.owner_key = ? OR c.owner_key = ? THEN 'listing owner' ELSE 'interested person' END AS participant_role
      FROM chat_conversations c JOIN items i ON i.id = c.item_id
      WHERE c.interested_key = ? OR c.owner_key = ? OR c.owner_key = ?
      ORDER BY c.updated_at DESC LIMIT 100`,
-    [identity.key, identity.key, identity.key, legacyOwnerKey],
+    [identity.key, legacyOwnerKey, identity.key, identity.key, legacyOwnerKey],
   );
   res.json({ conversations: rows });
 }));
@@ -191,29 +196,47 @@ router.get("/conversations/:id/messages", asyncHandler(async (req, res) => {
   const access = await authorizeConversation(req, res, id);
   if (access.forbidden) return res.status(404).json({ error: "Conversation not found." });
   const [messages] = await pool.execute(
-    "SELECT id, sender_kind, message, created_at FROM chat_messages WHERE conversation_id = ? ORDER BY created_at ASC LIMIT 500",
+    "SELECT id, sender_kind, sender_key_hash, message, photo_url, created_at FROM chat_messages WHERE conversation_id = ? ORDER BY created_at ASC LIMIT 500",
     [id],
   );
-  res.json({ messages });
+  const senderKeyHash = access.management ? hash(req.get("x-management-token")) : access.identity.keyHash;
+  res.json({
+    messages: messages.map(({ sender_key_hash, ...message }) => ({
+      ...message,
+      is_own: sender_key_hash === senderKeyHash,
+    })),
+  });
 }));
 
-router.post("/conversations/:id/messages", asyncHandler(async (req, res) => {
-  if (rateLimited(req, res)) return;
-  const id = parseId(req.params.id);
-  if (!id) throw invalid("Conversation ID is invalid.");
-  const access = await authorizeConversation(req, res, id);
-  if (access.forbidden) return res.status(404).json({ error: "Conversation not found." });
-  if (access.conversation.status === "blocked") return res.status(403).json({ error: "This chat has been blocked." });
-  const message = typeof req.body?.message === "string" ? req.body.message.trim() : "";
-  if (!message || message.length > 2000) throw invalid("Message is required and must be at most 2000 characters.");
-  const senderKind = access.management ? "management" : access.identity.kind;
-  const senderKeyHash = access.management ? hash(req.get("x-management-token")) : access.identity.keyHash;
-  await pool.execute(
-    "INSERT INTO chat_messages (conversation_id, sender_kind, sender_key_hash, message) VALUES (?, ?, ?, ?)",
-    [id, senderKind, senderKeyHash, message],
-  );
-  await pool.execute("UPDATE chat_conversations SET updated_at = CURRENT_TIMESTAMP WHERE id = ?", [id]);
-  res.status(201).json({ ok: true });
+router.post("/conversations/:id/messages", photoUpload.single("photo"), asyncHandler(async (req, res) => {
+  let messageSaved = false;
+  try {
+    if (rateLimited(req, res)) return;
+    const id = parseId(req.params.id);
+    if (!id) throw invalid("Conversation ID is invalid.");
+    const access = await authorizeConversation(req, res, id);
+    if (access.forbidden) return res.status(404).json({ error: "Conversation not found." });
+    if (access.conversation.status === "blocked") return res.status(403).json({ error: "This chat has been blocked." });
+    const message = typeof req.body?.message === "string" ? req.body.message.trim() : "";
+    if (message.length > 2000 || (!message && !req.file)) {
+      throw invalid("Add a message (up to 2000 characters) or attach a photo.");
+    }
+    if (req.file && !(await validPhoto(req.file))) {
+      throw invalid("The selected file is not a valid JPG, PNG, or WebP image.");
+    }
+    const senderKind = access.management ? "management" : access.identity.kind;
+    const senderKeyHash = access.management ? hash(req.get("x-management-token")) : access.identity.keyHash;
+    const photoUrl = req.file ? `/uploads/${path.basename(req.file.filename)}` : null;
+    await pool.execute(
+      "INSERT INTO chat_messages (conversation_id, sender_kind, sender_key_hash, message, photo_url) VALUES (?, ?, ?, ?, ?)",
+      [id, senderKind, senderKeyHash, message, photoUrl],
+    );
+    messageSaved = true;
+    await pool.execute("UPDATE chat_conversations SET updated_at = CURRENT_TIMESTAMP WHERE id = ?", [id]);
+    res.status(201).json({ ok: true });
+  } finally {
+    if (req.file && !messageSaved) await fs.rm(req.file.path, { force: true });
+  }
 }));
 
 router.post("/conversations/:id/report", asyncHandler(async (req, res) => {
@@ -244,6 +267,21 @@ router.post("/conversations/:id/block", asyncHandler(async (req, res) => {
   if (access.forbidden) return res.status(404).json({ error: "Conversation not found." });
   await pool.execute("UPDATE chat_conversations SET status = 'blocked' WHERE id = ?", [id]);
   res.json({ ok: true });
+}));
+
+router.post("/conversations/:id/resolve", asyncHandler(async (req, res) => {
+  if (rateLimited(req, res)) return;
+  const id = parseId(req.params.id);
+  if (!id) throw invalid("Conversation ID is invalid.");
+  const access = await authorizeConversation(req, res, id);
+  if (access.forbidden) return res.status(404).json({ error: "Conversation not found." });
+  if (!access.management && access.conversation.owner_key !== access.identity.key) {
+    return res.status(403).json({ error: "Only the listing owner can mark it resolved." });
+  }
+
+  const result = await transaction((connection) => resolveItem(connection, access.conversation.item_id));
+  if (!result) throw conflict("Only an open published listing can be marked resolved.");
+  res.json({ item: { id: access.conversation.item_id, status: "resolved" } });
 }));
 
 router.get("/moderation/reports", requireStaff, asyncHandler(async (req, res) => {
@@ -298,7 +336,7 @@ router.get("/moderation/conversations/:id", requireStaff, asyncHandler(async (re
     );
     if (!reports.length) return null;
     const [conversationMessages] = await connection.execute(
-      "SELECT id, sender_kind, message, created_at FROM chat_messages WHERE conversation_id = ? ORDER BY created_at ASC LIMIT 500",
+      "SELECT id, sender_kind, message, photo_url, created_at FROM chat_messages WHERE conversation_id = ? ORDER BY created_at ASC LIMIT 500",
       [id],
     );
     await connection.execute(

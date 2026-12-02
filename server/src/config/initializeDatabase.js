@@ -14,6 +14,13 @@ async function initializeDatabase() {
     await pool.query(statement);
   }
 
+  const [chatMessageColumns] = await pool.execute(
+    "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'chat_messages'",
+  );
+  if (!chatMessageColumns.some((column) => column.COLUMN_NAME === "photo_url")) {
+    await pool.query("ALTER TABLE chat_messages ADD COLUMN photo_url VARCHAR(255) NULL AFTER message");
+  }
+
   const [itemColumns] = await pool.execute(
     "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'items'",
   );
