@@ -15,24 +15,7 @@ CREATE TABLE IF NOT EXISTS items (
   public_contact VARCHAR(254) NOT NULL DEFAULT '',
   moderation_status ENUM('pending_review', 'published', 'rejected', 'hidden', 'removed') NOT NULL DEFAULT 'pending_review',
   moderation_reason TEXT NULL,
-  status ENUM(
-    'lost_reported',
-    'with_finder',
-    'received_by_staff',
-    'verified',
-    'awaiting_claim_review',
-    'approved_for_pickup',
-    'resolved'
-  ) NOT NULL DEFAULT 'lost_reported',
-  storage_location VARCHAR(160) NULL,
-  status_before_resolved ENUM(
-    'lost_reported',
-    'with_finder',
-    'received_by_staff',
-    'verified',
-    'awaiting_claim_review',
-    'approved_for_pickup'
-  ) NULL,
+  status ENUM('open', 'resolved') NOT NULL DEFAULT 'open',
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
   KEY idx_items_status_type_date (status, type, event_date),
@@ -65,13 +48,28 @@ CREATE TABLE IF NOT EXISTS moderation_actions (
   actor_staff_id BIGINT UNSIGNED NULL,
   actor_username VARCHAR(254) NOT NULL,
   target_type ENUM('listing', 'listing_revision', 'chat', 'user') NOT NULL,
-  target_id VARCHAR(64) NOT NULL,
+  target_id VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
   action VARCHAR(60) NOT NULL,
   reason TEXT NULL,
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
   KEY idx_moderation_actions_target (target_type, target_id),
   KEY idx_moderation_actions_created (created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS listing_reports (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  item_id BIGINT UNSIGNED NOT NULL,
+  reporter_kind ENUM('guest', 'account') NOT NULL,
+  reporter_key_hash CHAR(64) NOT NULL,
+  reason VARCHAR(1000) NOT NULL,
+  status ENUM('open', 'reviewed', 'dismissed') NOT NULL DEFAULT 'open',
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  reviewed_at TIMESTAMP NULL,
+  PRIMARY KEY (id),
+  KEY idx_listing_reports_status (status, created_at),
+  KEY idx_listing_reports_item (item_id),
+  CONSTRAINT fk_listing_report_item FOREIGN KEY (item_id) REFERENCES items (id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS guest_sessions (
@@ -138,20 +136,6 @@ CREATE TABLE IF NOT EXISTS chat_reports (
   CONSTRAINT fk_chat_reports_conversation FOREIGN KEY (conversation_id) REFERENCES chat_conversations (id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
-CREATE TABLE IF NOT EXISTS claims (
-  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-  item_id BIGINT UNSIGNED NOT NULL,
-  claimant_name VARCHAR(100) NOT NULL,
-  claimant_email VARCHAR(254) NOT NULL,
-  message TEXT NOT NULL,
-  status ENUM('pending', 'approved', 'declined') NOT NULL DEFAULT 'pending',
-  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  PRIMARY KEY (id),
-  UNIQUE KEY uq_claim_item_email (item_id, claimant_email),
-  KEY idx_claims_item_status (item_id, status),
-  CONSTRAINT fk_claims_item FOREIGN KEY (item_id) REFERENCES items (id) ON DELETE CASCADE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-
 CREATE TABLE IF NOT EXISTS staff_users (
   id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
   username VARCHAR(254) NOT NULL,
@@ -159,4 +143,13 @@ CREATE TABLE IF NOT EXISTS staff_users (
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
   UNIQUE KEY uq_staff_username (username)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS user_suspensions (
+  firebase_uid VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+  reason TEXT NOT NULL,
+  actor_staff_id BIGINT UNSIGNED NULL,
+  actor_username VARCHAR(254) NOT NULL,
+  suspended_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (firebase_uid)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

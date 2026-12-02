@@ -25,6 +25,8 @@ PRODUCT REQUIREMENTS
   - Resolved
   - Removed/deleted
 - Owners can mark their own listing resolved or remove it, subject to existing product conventions.
+- Staff/moderators only review listings and user conduct. They do not receive, store, verify, hand off, resolve, or reopen items, and they do not review claims.
+- Interested people contact listing owners through item-specific private chat; do not route claims to staff.
 - For edits to an already-published listing, prefer keeping the last approved version visible while the new revision is pending. Do not expose unapproved edits.
 - Do not add automatic listing expiry unless the repository already has an established policy for it.
 
@@ -33,6 +35,7 @@ PRODUCT REQUIREMENTS
 - Clearly label public contact information as visible to anyone who can view the listing.
 - Do not automatically publish a user’s account email, phone number, or profile data.
 - If the public contact field is empty, visitors can still start a private chat about the item.
+- Do not collect claimant names, claimant emails, or claim-form details; private chat replaces the legacy claim workflow.
 - Keep the contact field narrowly scoped; do not add a generic “share anything” profile field.
 - Avoid requesting student IDs, class schedules, dorm/room numbers, or other sensitive personal details.
 - Preserve any existing item fields and validation unless they conflict with these requirements.
@@ -51,6 +54,8 @@ PRODUCT REQUIREMENTS
 4. Moderation
 - Moderators can review and approve/reject new listings and edits.
 - Moderators can hide/unpublish or remove listings, warn users, suspend users, review listing reports, and review reported chats.
+- Account moderation supports warnings and reversible suspensions only; do not add account deletion.
+- A suspension must be enforced server-side for posting, owner controls, and signed-in chat, and its reason must be shown to the affected user.
 - Moderators must not edit listing content on behalf of owners.
 - Enforce moderator and owner permissions on the server/API, not only in the UI.
 - Record moderation actions with the actor, target, action, reason where available, and timestamp. Use the project’s existing audit-log pattern if present.

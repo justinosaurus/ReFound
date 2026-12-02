@@ -1,5 +1,14 @@
 const { getAuth } = require("firebase-admin/auth");
 const { getApps, initializeApp } = require("firebase-admin/app");
+const pool = require("../config/db");
+
+async function findUserSuspension(uid) {
+  const [rows] = await pool.execute(
+    "SELECT reason, suspended_at FROM user_suspensions WHERE firebase_uid = ?",
+    [uid],
+  );
+  return rows[0] || null;
+}
 
 function projectAuth() {
   const projectId = process.env.FIREBASE_PROJECT_ID;
@@ -39,12 +48,54 @@ function createOptionalFirebaseUser(verifyToken) {
 
 const optionalFirebaseUser = createOptionalFirebaseUser((token) => projectAuth().verifyIdToken(token));
 
-function requireFirebaseUser(req, res, next) {
-  return optionalFirebaseUser(req, res, (error) => {
-    if (error) return next(error);
-    if (!req.firebaseUser) return res.status(401).json({ error: "Sign in is required to post a report." });
-    return next();
-  });
+function createSuspensionGuard(loadSuspension = findUserSuspension) {
+  return async function requireNotSuspendedIfPresent(req, res, next) {
+    if (!req.firebaseUser) return next();
+    try {
+      const suspension = await loadSuspension(req.firebaseUser.uid);
+      if (suspension) {
+        return res.status(403).json({
+          error: suspension.reason
+            ? `This account is suspended: ${suspension.reason}`
+            : "This account is suspended. Contact ReFound support.",
+        });
+      }
+      return next();
+    } catch (error) {
+      return next(error);
+    }
+  };
 }
 
-module.exports = { createOptionalFirebaseUser, optionalFirebaseUser, requireFirebaseUser };
+const requireNotSuspendedIfPresent = createSuspensionGuard();
+
+function createRequiredFirebaseUser(verifyToken, loadSuspension = findUserSuspension) {
+  const optionalUser = createOptionalFirebaseUser(verifyToken);
+  const requireActiveAccount = createSuspensionGuard(loadSuspension);
+  return function requiredFirebaseUser(req, res, next) {
+    return optionalUser(req, res, (error) => {
+      if (error) return next(error);
+      if (!req.firebaseUser) return res.status(401).json({ error: "Sign in is required to post a report." });
+      return requireVerifiedEmailIfPresent(req, res, () => requireActiveAccount(req, res, next));
+    });
+  };
+}
+
+function requireVerifiedEmailIfPresent(req, res, next) {
+  if (req.firebaseUser && req.firebaseUser.email_verified !== true) {
+    return res.status(403).json({ error: "Verify your email address before posting or managing reports." });
+  }
+  return next();
+}
+
+const requireFirebaseUser = createRequiredFirebaseUser((token) => projectAuth().verifyIdToken(token));
+
+module.exports = {
+  createOptionalFirebaseUser,
+  createRequiredFirebaseUser,
+  createSuspensionGuard,
+  optionalFirebaseUser,
+  requireNotSuspendedIfPresent,
+  requireFirebaseUser,
+  requireVerifiedEmailIfPresent,
+};

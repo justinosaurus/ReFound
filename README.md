@@ -64,21 +64,20 @@ Vite prints the frontend address, usually `http://localhost:5173`. The API runs 
 
 ## Features
 
-- Create lost or found reports with private contact details and an optional JPG, PNG, or WebP photo (up to 5 MB), uploaded or captured with the device camera.
-- Browse and search open items by type and keywords.
-- Create an account with email/password or passwordless email link. Posting requires a signed-in Firebase account; public browsing and guest chat remain available without signing in.
-- Manage account-owned reports from any device while signed in. Existing reports created with a management key remain manageable with that key.
+- Create lost or found listings with an optional JPG, PNG, or WebP photo (up to 5 MB), uploaded or captured with the device camera.
+- Browse and search published listings by type and keywords.
+- Create an account with email/password or passwordless email link. Email/password accounts must verify their email before posting or managing reports; password reset is available from the sign-in form.
+- View the active account email and sign out from the account menu.
+- Manage account-owned listings from any device while signed in. Owners can edit, resolve, or remove their own listings; edits stay private until moderator approval.
 - View up to five possible opposite-type matches based on category, location, and description.
-- Send a private claim with contact details and identifying information.
-- Staff-approved found reports are listed as **With finder**; staff-approved lost reports are listed as **Lost report**.
-- New listings remain private until staff approves them. Edits stay pending while the last approved listing remains public.
+- New listings remain private until a moderator approves them. Rejected, hidden, and removed listings are not publicly visible.
 - Listing owners may add an optional public display name or public contact method. Account emails remain private.
-- Item chat is available to guests and persists in this browser through an HttpOnly guest cookie. Clearing browser data or changing devices may remove access.
-- Claimants can submit claims before staff receives the item. Claims are reviewed by authenticated staff.
-- Staff receive found items into a recorded storage location, verify them, approve or reject claims, and mark approved returns resolved.
-- Staff can reopen resolved cases. Reporter management access is read-only; only staff can change workflow states or decide claims.
+- Item-specific private chat is available to signed-in users and guests. Guest access persists in this browser through an HttpOnly cookie; clearing browser data or changing devices may remove access. The Chats page lists conversations for return visits.
+- Visitors can report listings or chats. Moderators can review reports, approve/reject posts and edits, hide/remove listings, warn accounts, and suspend/unsuspend accounts.
+- Suspensions are enforced by the API for posting, owner controls, and signed-in chat. Warnings and moderation actions are recorded for audit.
+- Staff do not receive, store, verify, hand off, resolve, or reopen items and do not review claims. Item owners and interested people coordinate through chat.
 
-Firebase sends passwordless sign-in links by email. The app does not send email notifications for claims or chats. Reporter and claimant contact details are not public. Staff login sessions expire after eight hours and are cleared when the API restarts.
+Firebase sends passwordless sign-in links, email verification messages, and password reset links. The app does not send email notifications for chats. Staff login sessions expire after eight hours and are cleared when the API restarts.
 
 ## API
 
@@ -87,16 +86,20 @@ Firebase sends passwordless sign-in links by email. The app does not send email 
 - `POST /api/items` — create a report as JSON or multipart form data, optionally including one `photo` file (JPG, PNG, or WebP, up to 5 MB); requires a Firebase ID token and returns the public item.
 - `GET /api/manage/owned` — list reports owned by the signed-in Firebase account; requires a Firebase ID token.
 - `GET /api/items/:id/matches` — return possible opposite-type matches.
-- `POST /api/items/:id/claims` — submit a claim for an active report, including a found item still with its finder.
-- `GET /api/manage/:id` — get a managed item and its claims; requires the owner’s Firebase ID token for account-owned reports or `X-Management-Token` for legacy reports.
+- `POST /api/items/:id/report` — report a published listing for moderator review; rate limited.
+- `GET /api/manage/:id` — get a managed listing; requires the owner’s Firebase ID token for account-owned reports or `X-Management-Token` for legacy reports.
+- `GET /api/manage/moderation` — retrieve warnings for the signed-in account.
+- `PATCH /api/manage/:id/edit`, `/resolve`, and `/remove` — submit a listing edit for review, resolve it, or remove it as its owner.
+- `POST /api/chat/conversations`, `GET /api/chat/conversations`, and `GET/POST /api/chat/conversations/:id/messages` — create, list, and use an item-specific chat as an authorized participant.
+- `POST /api/chat/conversations/:id/report` and `/block` — report or block a conversation.
 - `POST /api/staff/auth/login`, `GET /api/staff/auth/session`, `POST /api/staff/auth/logout` — staff session lifecycle.
-- `GET /api/staff/items?status=active|all|<status>` — staff dashboard and private report/claim details; requires a staff bearer token.
-- `PATCH /api/staff/items/:id/receive` — receive a found item and record its storage location.
-- `PATCH /api/staff/items/:id/verify` — verify a received item.
-- `PATCH /api/staff/items/:id/claims/:claimId` — approve or decline a pending claim after verification.
-- `PATCH /api/staff/items/:id/resolve` and `/reopen` — resolve an approved return or reopen a case.
+- `GET /api/staff/items?status=pending_review|published|rejected|hidden|removed|all` — moderation listing queue; requires a staff bearer token.
+- `PATCH /api/staff/items/:id/moderation` and `GET/PATCH /api/staff/revisions...` — approve, reject, hide, or remove listings and review owner-submitted edits.
+- `GET/PATCH /api/staff/listing-reports...` — review or dismiss listing reports.
+- `POST /api/staff/users/:uid/moderation` — warn, suspend, or unsuspend an account with a required reason.
+- `GET /api/chat/moderation/reports`, `/conversations/:id`, and `PATCH /reports/:id` under `/api/chat` — inspect only conversations with an open report, record access, and close reports.
 
-The item lifecycle is enforced by the API: found reports start `with_finder`, only staff can receive and verify them, claim approval requires verification, and resolution requires an approved pickup. Lost reports use `lost_reported` and cannot be processed as found-item custody cases.
+New listings use `pending_review` moderation status and `open` listing status. Approval publishes them; rejection, hiding, or removal excludes them from public feeds and direct item lookups. Owners alone can resolve or remove their listings. Staff endpoints have no item custody, claim, resolve, or reopen actions.
 
 The client uses `VITE_API_URL` when set; otherwise it uses the same-origin `/api` path (proxied to the local API by Vite during development). Set `VITE_API_URL` to a full API URL when deploying the client separately from the API. Firebase web config belongs in client environment variables; it is public client configuration, not a server credential. The server reads `PORT`, `FRONTEND_URL`, `FIREBASE_PROJECT_ID`, database settings, and initial staff credentials from `server/.env`. Never commit `.env` files. Existing database installations are migrated on server startup.
 

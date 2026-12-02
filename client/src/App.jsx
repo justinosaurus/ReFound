@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { createUserWithEmailAndPassword, isSignInWithEmailLink, sendSignInLinkToEmail, signInWithEmailAndPassword, signInWithEmailLink, signOut } from "firebase/auth";
+import { createUserWithEmailAndPassword, isSignInWithEmailLink, reload, sendEmailVerification, sendPasswordResetEmail, sendSignInLinkToEmail, signInWithEmailAndPassword, signInWithEmailLink, signOut } from "firebase/auth";
 import { Link, Navigate, NavLink, Route, Routes, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 
 import { useAuth } from "./auth/AuthContext.jsx";
@@ -10,16 +10,11 @@ const apiUrl = (import.meta.env.VITE_API_URL || "/api").replace(/\/$/, "");
 const managedItemsKey = "refound-managed-items";
 const staffTokenKey = "refound-staff-token";
 const emailLinkStorageKey = "refound-email-link";
-const categories = ["Accessories", "Bags", "Clothing", "Electronics", "Keys", "Other"];
+const categories = ["Wallets", "Bags", "Clothing", "Electronics", "Keys", "ID & Cards", "Books & Stationery", "Personal Items", "Other"];
 const maxPhotoSize = 5 * 1024 * 1024;
 const photoTypes = ["image/jpeg", "image/png", "image/webp"];
 const itemStatusLabels = {
-  lost_reported: "Lost report",
-  with_finder: "With finder",
-  received_by_staff: "Received by staff",
-  verified: "Verified",
-  awaiting_claim_review: "Awaiting claim review",
-  approved_for_pickup: "Approved for pickup",
+  open: "Open",
   resolved: "Resolved",
   pending_review: "Pending review",
   rejected: "Rejected",
@@ -104,18 +99,29 @@ function HeaderSearch() {
 function Header() {
   const { user } = useAuth();
   const [authError, setAuthError] = useState("");
+  const [accountOpen, setAccountOpen] = useState(false);
+
+  useEffect(() => {
+    if (!accountOpen) return undefined;
+    function closeOnEscape(event) {
+      if (event.key === "Escape") setAccountOpen(false);
+    }
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [accountOpen]);
 
   async function handleSignOut() {
     setAuthError("");
     try {
       await signOut(auth);
+      setAccountOpen(false);
     } catch (error) {
       setAuthError(error.message || "Could not sign out.");
     }
   }
 
   return (
-    <header className="site-header">
+    <header className={`site-header${accountOpen ? " account-open" : ""}`}>
       <div className="nav-wrap">
         <Link className="brand" to="/" aria-label="ReFound home">
           <img className="brand-logo" src="/zppsu-logo.png" alt="Zamboanga Peninsula Polytechnic State University" />
@@ -126,16 +132,47 @@ function Header() {
           <NavLink to="/browse">Browse</NavLink>
           <NavLink to="/report">Report</NavLink>
           <NavLink to="/manage">My Reports</NavLink>
+          <NavLink to="/chats">Chats</NavLink>
         </nav>
         <div className="header-auth">
           {user
-            ? <button className="header-auth-button" type="button" onClick={handleSignOut}>Sign out</button>
+            ? <button className="account-trigger" type="button" aria-label="Open account menu" aria-expanded={accountOpen} aria-controls="account-drawer" onClick={() => setAccountOpen(!accountOpen)}><AccountIcon /></button>
             : <Link className="header-auth-button" to="/sign-in">Sign in</Link>}
         </div>
         <Link className="nav-cta" to="/report?type=lost">Report an Item <ArrowIcon /></Link>
       </div>
+      {user && accountOpen ? (
+        <>
+          <button className="account-backdrop" type="button" aria-label="Close account menu" onClick={() => setAccountOpen(false)} />
+          <aside className="account-drawer" id="account-drawer" role="dialog" aria-modal="true" aria-label="Account menu">
+            <div className="account-drawer-heading">
+              <h2>Account</h2>
+              <button className="account-close" type="button" aria-label="Close account menu" onClick={() => setAccountOpen(false)}>×</button>
+            </div>
+            <div className="account-summary">
+              <AccountIcon />
+              <div>
+                <b>{user.email}</b>
+                <span>{user.emailVerified ? "Email verified" : "Email not verified"}</span>
+              </div>
+            </div>
+            <button className="button button-dark account-sign-out" type="button" onClick={handleSignOut}>Sign out</button>
+          </aside>
+        </>
+      ) : null}
       {authError ? <p className="form-message error-message page-width" role="alert">{authError}</p> : null}
     </header>
+  );
+}
+
+function AccountIcon() {
+  return (
+    <span className="account-icon" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+        <circle cx="12" cy="8" r="3.5" />
+        <path d="M5 20c.7-3.4 3.2-5.2 7-5.2s6.3 1.8 7 5.2" />
+      </svg>
+    </span>
   );
 }
 
@@ -155,7 +192,6 @@ function HomePage() {
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [claimingItem, setClaimingItem] = useState(null);
   const [tab, setTab] = useState("all");
 
   useEffect(() => {
@@ -175,7 +211,7 @@ function HomePage() {
       <section className="campus-banner" aria-label="Campus lost and found">
         <span className="eyebrow">Zamboanga Peninsula Polytechnic State University</span>
         <h1>Lost Something on Campus?</h1>
-        <p>Report a Lost or Found Item, check the community board, and claim your belongings through campus staff.</p>
+        <p>Report a lost or found item, browse the community board, and connect privately with its owner.</p>
       </section>
       <section className="home-actions" aria-label="Get started">
         <Link className="home-report-button" to="/report?type=lost">
@@ -208,10 +244,9 @@ function HomePage() {
           </div>
         ) : null}
         <div className="home-feed-list" role="tabpanel" id="home-panel" aria-labelledby={`tab-${tab}`}>
-          {shown.map((item) => <ItemCard key={item.id} item={item} onClaim={setClaimingItem} />)}
+          {shown.map((item) => <ItemCard key={item.id} item={item} />)}
         </div>
       </section>
-      {claimingItem ? <ClaimForm item={claimingItem} onClose={() => setClaimingItem(null)} /> : null}
     </main>
   );
 }
@@ -230,8 +265,8 @@ function ErrorMessage({ children, className = "", id }) {
   return children ? <p id={id} className={`form-message error-message ${className}`} role="alert">{children}</p> : null;
 }
 
-function SuccessMessage({ children }) {
-  return children ? <p className="form-message success-message" role="status">{children}</p> : null;
+function SuccessMessage({ children, className = "" }) {
+  return children ? <p className={`form-message success-message ${className}`} role="status">{children}</p> : null;
 }
 
 function authErrorMessage(error) {
@@ -240,6 +275,7 @@ function authErrorMessage(error) {
     "auth/invalid-credential": "The email or password is incorrect.",
     "auth/invalid-email": "Enter a valid email address.",
     "auth/operation-not-allowed": "This sign-in method is not enabled in Firebase Authentication.",
+    "auth/too-many-requests": "Too many attempts. Please wait a moment and try again.",
     "auth/weak-password": "Choose a stronger password.",
     "auth/unauthorized-domain": "This website domain is not authorized in Firebase Authentication.",
   };
@@ -259,14 +295,18 @@ function SignInPage() {
   const navigate = useNavigate();
   const [method, setMethod] = useState("password");
   const [creatingAccount, setCreatingAccount] = useState(false);
+  const [resettingPassword, setResettingPassword] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const destination = authDestination(location.state?.from);
 
   useEffect(() => {
-    if (!loading && user) navigate(destination, { replace: true });
+    if (!loading && user?.emailVerified) navigate(destination, { replace: true });
   }, [destination, loading, navigate, user]);
 
   async function submitPassword(event) {
@@ -274,8 +314,62 @@ function SignInPage() {
     setError("");
     setMessage("");
     try {
-      if (creatingAccount) await createUserWithEmailAndPassword(auth, email.trim(), password);
-      else await signInWithEmailAndPassword(auth, email.trim(), password);
+      if (resettingPassword) {
+        await sendPasswordResetEmail(auth, email.trim());
+        setMessage("If an account exists for that email, a password reset link has been sent.");
+        return;
+      }
+      if (creatingAccount) {
+        if (password !== confirmPassword) {
+          setError("Passwords do not match.");
+          return;
+        }
+        const credential = await createUserWithEmailAndPassword(auth, email.trim(), password);
+        await sendEmailVerification(credential.user);
+        await signOut(auth);
+        setCreatingAccount(false);
+        setConfirmPassword("");
+        setMessage(`Verification email sent to ${credential.user.email}. Check your inbox and spam/junk folder, then open the link to verify your account.`);
+        return;
+      }
+      const credential = await signInWithEmailAndPassword(auth, email.trim(), password);
+      if (!credential.user.emailVerified) {
+        setError("Verify your email address before using your account. You can resend the verification email below.");
+        return;
+      }
+      navigate(destination, { replace: true });
+    } catch (authError) {
+      if (resettingPassword && authError.code === "auth/user-not-found") {
+        setMessage("If an account exists for that email, a password reset link has been sent.");
+        return;
+      }
+      setError(authErrorMessage(authError));
+    }
+  }
+
+  async function resendVerificationEmail() {
+    setError("");
+    setMessage("");
+    try {
+      if (!auth.currentUser) throw new Error("Sign in to the account that needs verification first.");
+      await sendEmailVerification(auth.currentUser);
+      setMessage(`Verification email sent to ${auth.currentUser.email}. Check your inbox and spam/junk folder, then open the link to verify your account.`);
+    } catch (authError) {
+      setError(authErrorMessage(authError));
+    }
+  }
+
+  async function checkEmailVerification() {
+    setError("");
+    setMessage("");
+    try {
+      if (!auth.currentUser) throw new Error("Sign in to the account that needs verification first.");
+      await reload(auth.currentUser);
+      if (!auth.currentUser.emailVerified) {
+        setError("Your email is not verified yet. Open the link in your inbox, then try again.");
+        return;
+      }
+      await auth.currentUser.getIdToken(true);
       navigate(destination, { replace: true });
     } catch (authError) {
       setError(authErrorMessage(authError));
@@ -309,41 +403,88 @@ function SignInPage() {
       <PageIntro label="Account" description="Sign in to post reports and manage your listings. Browsing and guest chat remain available without an account.">
         Sign in to ReFound
       </PageIntro>
+      {!user ? (
+        <section className="guest-access-panel" aria-labelledby="guest-access-title">
+          <div>
+            <h2 id="guest-access-title">Just browsing?</h2>
+            <p>As a guest, you can browse listings and use guest chat, but you can’t post reports or manage your reports. Guest chats may be lost if you clear browser data or switch devices.</p>
+          </div>
+          <button className="button button-light" type="button" onClick={() => navigate("/browse")}>Continue as a guest</button>
+        </section>
+      ) : null}
       <section className="feature-form auth-form">
         {!configured ? <ErrorMessage>Firebase web app configuration is missing. Add the VITE_FIREBASE values to client/.env.local.</ErrorMessage> : null}
         <ErrorMessage>{stateError || error}</ErrorMessage>
-        <SuccessMessage>{message}</SuccessMessage>
-        <div className="claim-actions">
-          <button className={`button ${method === "password" ? "button-dark" : "button-light"}`} type="button" onClick={() => { setMethod("password"); setError(""); setMessage(""); }}>
-            Email and password
-          </button>
-          <button className={`button ${method === "email-link" ? "button-dark" : "button-light"}`} type="button" onClick={() => { setMethod("email-link"); setError(""); setMessage(""); }}>
-            Passwordless email link
-          </button>
-        </div>
-        <form onSubmit={method === "password" ? submitPassword : sendEmailLink}>
-          <label>Email address
-            <input type="email" autoComplete="email" required maxLength="254" value={email} onChange={(event) => setEmail(event.target.value)} />
-          </label>
-          {method === "password" ? (
-            <>
-              <label>Password
-                <input type="password" autoComplete={creatingAccount ? "new-password" : "current-password"} required minLength="6" maxLength="128" value={password} onChange={(event) => setPassword(event.target.value)} />
+        <SuccessMessage className={message.startsWith("Verification email sent") ? "email-sent-message" : ""}>{message}</SuccessMessage>
+        {user && !user.emailVerified ? (
+          <section className="verification-panel" aria-labelledby="verification-title">
+            <h2 id="verification-title">Verify your email</h2>
+            <p>Send a verification link to <b>{user.email}</b>, then open it from your inbox before posting or managing reports. Check your spam/junk folder if it doesn’t arrive.</p>
+            <div className="verification-actions">
+              <button className="button button-dark" type="button" onClick={checkEmailVerification}>I’ve verified my email</button>
+              <button className="button button-light" type="button" onClick={resendVerificationEmail}>Resend verification email</button>
+              <button className="text-button" type="button" onClick={() => signOut(auth).catch((authError) => setError(authErrorMessage(authError)))}>Sign out</button>
+            </div>
+          </section>
+        ) : (
+          <>
+            <div className="auth-method-actions">
+              <button className={`button ${method === "password" ? "button-dark" : "button-light"}`} type="button" onClick={() => { setMethod("password"); setResettingPassword(false); setError(""); setMessage(""); }}>
+                Email and password
+              </button>
+              <button className={`button ${method === "email-link" ? "button-dark" : "button-light"}`} type="button" onClick={() => { setMethod("email-link"); setResettingPassword(false); setError(""); setMessage(""); }}>
+                Passwordless email link
+              </button>
+            </div>
+            <form onSubmit={method === "password" ? submitPassword : sendEmailLink}>
+              <label>Email address
+                <input type="email" autoComplete="email" placeholder="example@email.com" required maxLength="254" value={email} onChange={(event) => setEmail(event.target.value)} />
               </label>
-              <button className="button button-dark" type="submit" disabled={!configured || loading}>
-                {creatingAccount ? "Create account" : "Sign in"}
-              </button>
-              <button className="text-button" type="button" onClick={() => { setCreatingAccount(!creatingAccount); setError(""); setMessage(""); }}>
-                {creatingAccount ? "Already have an account? Sign in" : "New to ReFound? Create an account"}
-              </button>
-            </>
-          ) : (
-            <>
-              <p className="privacy-note">We’ll email you a secure sign-in link. Open it on this device; if asked, enter the same email address.</p>
-              <button className="button button-dark" type="submit" disabled={!configured || loading}>Send sign-in link</button>
-            </>
-          )}
-        </form>
+              {method === "password" ? (
+                resettingPassword ? (
+                  <>
+                    <p className="privacy-note">If there’s an account for this email, Firebase will send a password reset link.</p>
+                    <button className="button button-dark" type="submit" disabled={!configured || loading}>Send reset link</button>
+                    <button className="text-button" type="button" onClick={() => { setResettingPassword(false); setError(""); setMessage(""); }}>Back to sign in</button>
+                  </>
+                ) : (
+                  <>
+                    <label>Password
+                      <span className="password-field">
+                        <input type={showPassword ? "text" : "password"} autoComplete={creatingAccount ? "new-password" : "current-password"} placeholder="Password" required minLength="6" maxLength="128" value={password} onChange={(event) => setPassword(event.target.value)} />
+                        <button className="password-toggle" type="button" onClick={() => setShowPassword((visible) => !visible)} aria-label={showPassword ? "Hide password" : "Show password"} aria-pressed={showPassword} title={showPassword ? "Hide password" : "Show password"}>
+                          <EyeIcon off={showPassword} />
+                        </button>
+                      </span>
+                    </label>
+                    {creatingAccount ? (
+                      <label>Confirm password
+                        <span className="password-field">
+                          <input type={showConfirmPassword ? "text" : "password"} autoComplete="new-password" placeholder="Confirm password" required minLength="6" maxLength="128" value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} />
+                          <button className="password-toggle" type="button" onClick={() => setShowConfirmPassword((visible) => !visible)} aria-label={showConfirmPassword ? "Hide password" : "Show password"} aria-pressed={showConfirmPassword} title={showConfirmPassword ? "Hide password" : "Show password"}>
+                            <EyeIcon off={showConfirmPassword} />
+                          </button>
+                        </span>
+                      </label>
+                    ) : null}
+                    <button className="button button-dark" type="submit" disabled={!configured || loading}>
+                      {creatingAccount ? "Create account" : "Sign in"}
+                    </button>
+                    {!creatingAccount ? <button className="text-button" type="button" onClick={() => { setResettingPassword(true); setError(""); setMessage(""); }}>Forgot password?</button> : null}
+                    <button className="text-button" type="button" onClick={() => { setCreatingAccount(!creatingAccount); setConfirmPassword(""); setError(""); setMessage(""); }}>
+                      {creatingAccount ? "Already have an account? Sign in" : "New to ReFound? Create an account"}
+                    </button>
+                  </>
+                )
+              ) : (
+                <>
+                  <p className="privacy-note">We’ll email you a secure sign-in link. Open it on this device; if asked, enter the same email address.</p>
+                  <button className="button button-dark" type="submit" disabled={!configured || loading}>Send sign-in link</button>
+                </>
+              )}
+            </form>
+          </>
+        )}
       </section>
     </main>
   );
@@ -401,7 +542,7 @@ function EmailLinkCompletePage() {
       <form className="feature-form auth-form" onSubmit={completeSignIn}>
         {!validLink ? <ErrorMessage>This sign-in link is invalid or expired. Request a new one.</ErrorMessage> : null}
         <label>Email address
-          <input type="email" autoComplete="email" required maxLength="254" value={email} onChange={(event) => setEmail(event.target.value)} />
+          <input type="email" autoComplete="email" placeholder="example@email.com" required maxLength="254" value={email} onChange={(event) => setEmail(event.target.value)} />
         </label>
         <ErrorMessage>{error}</ErrorMessage>
         <button className="button button-dark" type="submit" disabled={!validLink || saving}>
@@ -416,7 +557,7 @@ function RequireFirebaseSignIn({ children }) {
   const { user, loading } = useAuth();
   const location = useLocation();
   if (loading) return <main className="feature-page page-width"><p>Checking sign-in…</p></main>;
-  if (!user) return <Navigate to="/sign-in" replace state={{ from: location }} />;
+  if (!user || !user.emailVerified) return <Navigate to="/sign-in" replace state={{ from: location }} />;
   return children;
 }
 
@@ -469,13 +610,17 @@ function ItemTabs({ value, onChange, counts, panelId }) {
   );
 }
 
-function ItemCard({ item, onClaim }) {
+function ItemCard({ item }) {
   const [chatError, setChatError] = useState("");
   const [chatStarted, setChatStarted] = useState("");
   const [conversationId, setConversationId] = useState(null);
   const [messages, setMessages] = useState([]);
   const [chatMessage, setChatMessage] = useState("");
   const [reportReason, setReportReason] = useState("");
+  const [listingReportReason, setListingReportReason] = useState("");
+  const [listingReportError, setListingReportError] = useState("");
+  const [listingReportMessage, setListingReportMessage] = useState("");
+  const [reportListingOpen, setReportListingOpen] = useState(false);
 
   async function startChat() {
     setChatError("");
@@ -486,7 +631,7 @@ function ItemCard({ item, onClaim }) {
         body: JSON.stringify({ itemId: item.id }),
       });
       setConversationId(result.conversationId);
-      setChatStarted("Private chat opened. Guest access remains in this browser.");
+      setChatStarted("Private chat opened. You can return to it from Chats.");
       await loadChat(result.conversationId);
     } catch (requestError) {
       setChatError(requestError.message);
@@ -529,7 +674,7 @@ function ItemCard({ item, onClaim }) {
         method: "POST",
         body: JSON.stringify({ reason: reportReason }),
       });
-      setChatStarted("Chat reported for staff review.");
+      setChatStarted("Chat reported for moderator review.");
       setChatError("");
     } catch (requestError) {
       setChatError(requestError.message);
@@ -544,6 +689,23 @@ function ItemCard({ item, onClaim }) {
       setChatError("");
     } catch (requestError) {
       setChatError(requestError.message);
+    }
+  }
+
+  async function reportListing(event) {
+    event.preventDefault();
+    setListingReportError("");
+    setListingReportMessage("");
+    try {
+      await apiRequest(`/items/${item.id}/report`, {
+        method: "POST",
+        body: JSON.stringify({ reason: listingReportReason }),
+      });
+      setListingReportReason("");
+      setReportListingOpen(false);
+      setListingReportMessage("Listing reported for moderator review.");
+    } catch (requestError) {
+      setListingReportError(requestError.message);
     }
   }
 
@@ -571,17 +733,10 @@ function ItemCard({ item, onClaim }) {
       <div className="item-footer">
         <div className="item-actions">
           <button className="button button-light" type="button" onClick={startChat}>Chat privately</button>
-          {item.type === "found" ? (
-            <button className="button button-dark" type="button" disabled={item.status === "approved_for_pickup"} onClick={() => onClaim(item)}>
-              {item.status === "approved_for_pickup" ? "Pickup approved" : "This could be mine"}
-            </button>
-          ) : (
-            <Link className="button button-dark" to="/report?type=found">I Found This Item</Link>
-          )}
         </div>
         <p className="chat-note">Guest chat access may be lost if browser data is cleared or you change devices. Do not share sensitive personal details.</p>
         {conversationId ? (
-          <div className="claim-form">
+          <div className="chat-panel">
             <button className="button button-light" type="button" onClick={() => loadChat()}>Refresh messages</button>
             {messages.map((message) => <p key={message.id}><b>{message.sender_kind}:</b> {message.message}</p>)}
             <form onSubmit={sendChat}>
@@ -589,7 +744,7 @@ function ItemCard({ item, onClaim }) {
               <button className="button button-dark" type="submit">Send</button>
             </form>
             <label>Report reason<input value={reportReason} onChange={(event) => setReportReason(event.target.value)} maxLength="1000" /></label>
-            <div className="claim-actions">
+            <div className="chat-report-actions">
               <button className="button button-light" type="button" onClick={reportChat}>Report chat</button>
               <button className="button button-light" type="button" onClick={blockChat}>Block participant</button>
             </div>
@@ -597,71 +752,19 @@ function ItemCard({ item, onClaim }) {
         ) : null}
         <ErrorMessage>{chatError}</ErrorMessage>
         <SuccessMessage>{chatStarted}</SuccessMessage>
+        <button className="text-button" type="button" onClick={() => setReportListingOpen((open) => !open)}>
+          {reportListingOpen ? "Cancel listing report" : "Report listing"}
+        </button>
+        {reportListingOpen ? (
+          <form className="listing-report-form" onSubmit={reportListing}>
+            <label>Reason for report<textarea value={listingReportReason} onChange={(event) => setListingReportReason(event.target.value)} maxLength="1000" rows="2" required placeholder="Tell moderators what needs review" /></label>
+            <button className="button button-light" type="submit">Send report</button>
+            <ErrorMessage>{listingReportError}</ErrorMessage>
+          </form>
+        ) : null}
+        <SuccessMessage>{listingReportMessage}</SuccessMessage>
       </div>
     </article>
-  );
-}
-
-function ClaimForm({ item, onClose }) {
-  const [error, setError] = useState("");
-  const [success, setSuccess] = useState("");
-  const [toastMessage, setToastMessage] = useState("");
-  const [saving, setSaving] = useState(false);
-
-  useEffect(() => {
-    const onKey = (event) => { if (event.key === "Escape") onClose(); };
-    window.addEventListener("keydown", onKey);
-    document.body.style.overflow = "hidden";
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      document.body.style.overflow = "";
-    };
-  }, [onClose]);
-
-  async function submitClaim(event) {
-    event.preventDefault();
-    const formElement = event.currentTarget;
-    const form = new FormData(formElement);
-    setError("");
-    setSuccess("");
-    setSaving(true);
-    try {
-      await apiRequest(`/items/${item.id}/claims`, {
-        method: "POST",
-        body: JSON.stringify({
-          claimantName: form.get("claimantName"),
-          claimantEmail: form.get("claimantEmail"),
-          message: form.get("message"),
-        }),
-      });
-      setSuccess("Your claim was sent privately to campus staff for review.");
-      setToastMessage("Your claim was recorded successfully.");
-      formElement.reset();
-    } catch (requestError) {
-      setError(requestError.message);
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  return (
-    <>
-      <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
-      <form className="claim-form modal-panel" role="dialog" aria-modal="true" aria-label={`Claim ${item.title}`} onSubmit={submitClaim}>
-        <div className="form-section-heading">
-          <div><b>Send a claim for {item.title}</b><span>Your claim is reviewed privately by campus staff.</span></div>
-          <button className="icon-button" type="button" onClick={onClose} aria-label="Close claim form">×</button>
-        </div>
-        <label>Your name<input name="claimantName" required maxLength="100" autoFocus /></label>
-        <label>Email address<input name="claimantEmail" type="email" required maxLength="254" /></label>
-        <label>How can you identify this item?<textarea name="message" rows="3" required maxLength="2000" /></label>
-        <ErrorMessage>{error}</ErrorMessage>
-        <SuccessMessage>{success}</SuccessMessage>
-        <button className="button button-dark" type="submit" disabled={saving}>{saving ? "Sending…" : "Send claim"}</button>
-      </form>
-      </div>
-      <SuccessToast message={toastMessage} onClose={setToastMessage} />
-    </>
   );
 }
 
@@ -674,7 +777,6 @@ function BrowsePage() {
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [claimingItem, setClaimingItem] = useState(null);
 
   useEffect(() => {
     let active = true;
@@ -708,27 +810,29 @@ function BrowsePage() {
 
   return (
     <main className="feature-page page-width">
-      <PageIntro label="Browse reports" description="Use the search bar at the top, then switch tabs to see lost or found items. Reporter contact details are private.">
+      <PageIntro label="Browse reports" description="Use the search bar at the top, then switch tabs to see lost or found items. Start a private chat to contact the listing owner.">
         Browse lost<br />and found items
       </PageIntro>
 
       <ItemTabs value={type} onChange={(next) => setParam("type", next)} counts={counts} panelId="items-panel" />
 
       <div className="filter-row">
-        <div className="chip-row" role="group" aria-label="Filter by category">
-          {["all", ...categories].map((name) => (
-            <button key={name} type="button" className={`chip${category === name ? " active" : ""}`} aria-pressed={category === name} onClick={() => setParam("category", name)}>
-              {name === "all" ? "All categories" : name}
-            </button>
-          ))}
-        </div>
-        <label className="sort-field">
-          <span>Sort</span>
-          <select value={sort} onChange={(event) => setSort(event.target.value)}>
+        <div className="filter-controls">
+          <label className="filter-field">
+            <span>Filter</span>
+            <select aria-label="Filter by category" value={category} onChange={(event) => setParam("category", event.target.value)}>
+              <option value="all">All categories</option>
+              {categories.map((name) => <option key={name} value={name}>{name}</option>)}
+            </select>
+          </label>
+          <label className="sort-field">
+            <span>Sort</span>
+            <select value={sort} onChange={(event) => setSort(event.target.value)}>
             <option value="newest">Newest first</option>
             <option value="oldest">Oldest first</option>
-          </select>
-        </label>
+            </select>
+          </label>
+        </div>
       </div>
 
       <div className="results-bar" aria-live="polite">
@@ -752,10 +856,9 @@ function BrowsePage() {
           </div>
         ) : null}
         <div className="item-grid">
-          {visible.map((item) => <ItemCard key={item.id} item={item} onClaim={setClaimingItem} />)}
+          {visible.map((item) => <ItemCard key={item.id} item={item} />)}
         </div>
       </div>
-      {claimingItem ? <ClaimForm item={claimingItem} onClose={() => setClaimingItem(null)} /> : null}
     </main>
   );
 }
@@ -763,19 +866,36 @@ function BrowsePage() {
 function ReportPage() {
   const [searchParams] = useSearchParams();
   const [type, setType] = useState(() => searchParams.get("type") === "found" ? "found" : "lost");
+  const [step, setStep] = useState(0);
   const [photo, setPhoto] = useState(null);
   const [photoPreview, setPhotoPreview] = useState("");
   const [photoError, setPhotoError] = useState("");
   const [error, setError] = useState("");
   const [created, setCreated] = useState(null);
   const [toastMessage, setToastMessage] = useState("");
+  const [confirmOpen, setConfirmOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [cameraOpen, setCameraOpen] = useState(false);
   const [cameraReady, setCameraReady] = useState(false);
   const cameraRequest = useRef(0);
+  const formElement = useRef(null);
   const photoInput = useRef(null);
   const videoElement = useRef(null);
   const cameraStream = useRef(null);
+
+  useEffect(() => {
+    if (!confirmOpen) return undefined;
+    function closeOnEscape(event) {
+      if (event.key === "Escape") setConfirmOpen(false);
+    }
+    window.addEventListener("keydown", closeOnEscape);
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      window.removeEventListener("keydown", closeOnEscape);
+      document.body.style.overflow = previousOverflow;
+    };
+  }, [confirmOpen]);
 
   useEffect(() => {
     if (!photo) {
@@ -897,14 +1017,36 @@ function ReportPage() {
     if (photoInput.current) photoInput.current.value = "";
   }
 
-  async function submitReport(event) {
+  function isCurrentStepValid(formElement) {
+    const activeStep = formElement.querySelector(`[data-report-step="${step}"]`);
+    const invalidField = [...activeStep.querySelectorAll("input, select, textarea")].find((field) => !field.checkValidity());
+    if (invalidField) {
+      invalidField.reportValidity();
+      return false;
+    }
+    return true;
+  }
+
+  function continueReport(event) {
+    if (isCurrentStepValid(event.currentTarget.form)) setStep((currentStep) => currentStep + 1);
+  }
+
+  function submitReport(event) {
     event.preventDefault();
-    const formElement = event.currentTarget;
-    const form = new FormData(formElement);
+    if (!isCurrentStepValid(event.currentTarget)) return;
+    closeCamera();
+    setError("");
+    setConfirmOpen(true);
+  }
+
+  async function publishReport() {
+    const currentForm = formElement.current;
+    if (!currentForm) return;
+    const form = new FormData(currentForm);
     if (photo) form.set("photo", photo);
     else form.delete("photo");
     form.set("type", type);
-    closeCamera();
+    setConfirmOpen(false);
     setError("");
     setCreated(null);
     setSaving(true);
@@ -915,9 +1057,10 @@ function ReportPage() {
       });
       setCreated(item);
       setToastMessage("Your report was submitted for moderator approval.");
-      formElement.reset();
+      currentForm.reset();
       setPhoto(null);
       setPhotoError("");
+      setStep(0);
     } catch (requestError) {
       setError(requestError.message);
     } finally {
@@ -927,13 +1070,20 @@ function ReportPage() {
 
   return (
     <main className="feature-page page-width">
-      <PageIntro label="Create a report" description="Add item details and private contact information.">
+      <PageIntro label="Create a report" description="A few quick steps help us make a clear, useful listing.">
         Report a Lost<br />or Found Item
       </PageIntro>
-      <form className="feature-form report-form" onSubmit={submitReport}>
-        <div className="form-grid">
+      <form ref={formElement} className="feature-form report-form" noValidate onSubmit={submitReport}>
+        <div className="report-progress" aria-live="polite">
+          <div><span>Step {step + 1} of 3</span><b>{["Report type", "Item details", "Public contact"][step]}</b></div>
+          <div className="report-progress-track" role="progressbar" aria-label="Report form progress" aria-valuemin="1" aria-valuemax="3" aria-valuenow={step + 1}>
+            <span style={{ width: `${((step + 1) / 3) * 100}%` }} />
+          </div>
+        </div>
+        <section className="report-step form-grid" data-report-step="0" hidden={step !== 0} aria-labelledby="report-step-type">
+          <h2 className="form-wide report-step-title" id="report-step-type">What would you like to report?</h2>
           <fieldset className="form-wide report-type-picker">
-            <legend>What are you reporting?</legend>
+            <legend>Choose one</legend>
             <div className="report-type-buttons">
               <button
                 className={`report-type-button${type === "lost" ? " selected" : ""}`}
@@ -955,6 +1105,9 @@ function ReportPage() {
               </button>
             </div>
           </fieldset>
+        </section>
+        <section className="report-step form-grid" data-report-step="1" hidden={step !== 1} aria-labelledby="report-step-details">
+          <h2 className="form-wide report-step-title" id="report-step-details">Tell us about the item</h2>
           <label>Category
             <select name="category" required defaultValue="">
               <option value="" disabled>Choose a category</option>
@@ -991,15 +1144,34 @@ function ReportPage() {
           <ErrorMessage id="photo-error" className="form-wide">{photoError}</ErrorMessage>
           <label>Location<input name="location" required maxLength="160" placeholder="Place or nearby landmark" /></label>
           <label>Date<input name="eventDate" type="date" required max={todayDate()} defaultValue={todayDate()} /></label>
-          <label>Your name<input name="contactName" required maxLength="100" /></label>
-          <label>Your email<input name="contactEmail" type="email" required maxLength="254" /></label>
+        </section>
+        <section className="report-step form-grid" data-report-step="2" hidden={step !== 2} aria-labelledby="report-step-public">
+          <h2 className="form-wide report-step-title" id="report-step-public">Choose what others can see</h2>
+          <p className="form-wide report-step-description">These are optional. If left blank, visitors can use private item chat instead.</p>
           <label className="form-wide">Public display name <span className="optional-label">(optional)</span><input name="publicName" maxLength="100" placeholder="A nickname; do not use sensitive details" /></label>
           <label className="form-wide">Public contact method <span className="optional-label">(optional)</span><input name="publicContact" maxLength="254" placeholder="For example, a public username or campus contact" /></label>
+          <p className="privacy-note form-wide">Your public display name and contact method will be visible to anyone who can view this listing.</p>
+        </section>
+        <div className="report-step-actions">
+          {step > 0 ? <button className="button button-light" type="button" onClick={() => setStep((currentStep) => currentStep - 1)}>Back</button> : <span />}
+          {step < 2
+            ? <button className="button button-dark" type="button" onClick={continueReport}>Continue <ArrowIcon /></button>
+            : <button className="button button-dark" type="submit" disabled={saving}>{saving ? "Publishing…" : "Publish Report"} <ArrowIcon /></button>}
         </div>
-        <p className="privacy-note">The first name and email above are private. Public display name/contact information is visible to anyone who can view this listing. If it is empty, visitors can use private item chat.</p>
         <ErrorMessage>{error}</ErrorMessage>
-        <button className="button button-dark" type="submit" disabled={saving}>{saving ? "Publishing…" : "Publish Report"} <ArrowIcon /></button>
       </form>
+      {confirmOpen ? (
+        <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setConfirmOpen(false); }}>
+          <section className="feature-form confirmation-dialog modal-panel" role="dialog" aria-modal="true" aria-labelledby="report-confirm-title" aria-describedby="report-confirm-description">
+            <h2 id="report-confirm-title">Publish this report?</h2>
+            <p id="report-confirm-description">Your {type} item report will be submitted for moderator approval. Continue?</p>
+            <div className="confirmation-actions">
+              <button className="button button-light" type="button" autoFocus onClick={() => setConfirmOpen(false)}>Go back</button>
+              <button className="button button-dark" type="button" onClick={publishReport} disabled={saving}>Publish report</button>
+            </div>
+          </section>
+        </div>
+      ) : null}
       {created ? (
         <section className="result-panel" aria-live="polite">
           <SuccessMessage>Your report is pending moderator approval. You can manage it from My Reports while signed in.</SuccessMessage>
@@ -1012,33 +1184,118 @@ function ReportPage() {
   );
 }
 
-function ManagedReport({ report, onChange }) {
-  const { item, claims } = report;
+function ManagedReport({ report }) {
+  const [item, setItem] = useState(report.item);
+  const [latestRevision, setLatestRevision] = useState(report.item.latest_revision);
+  const [editing, setEditing] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
+
+  async function submitEdit(event) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    setError("");
+    setMessage("");
+    setSaving(true);
+    try {
+      await apiRequest(`/manage/${item.id}/edit`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          title: form.get("title"),
+          description: form.get("description"),
+          category: form.get("category"),
+          location: form.get("location"),
+          eventDate: form.get("eventDate"),
+          publicName: form.get("publicName"),
+          publicContact: form.get("publicContact"),
+        }),
+        headers: report.managementToken ? { "X-Management-Token": report.managementToken } : {},
+      });
+      setEditing(false);
+      setLatestRevision({ status: "pending_review", moderation_reason: null });
+      setMessage("Your changes were submitted for moderator approval. The current listing remains unchanged until they are reviewed.");
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function changeOwnerStatus(action) {
+    if (action === "remove" && !window.confirm("Remove this listing? It will no longer be publicly visible.")) return;
+    setError("");
+    setMessage("");
+    setSaving(true);
+    try {
+      const { item: updated } = await apiRequest(`/manage/${item.id}/${action}`, {
+        method: "PATCH",
+        headers: report.managementToken ? { "X-Management-Token": report.managementToken } : {},
+      });
+      setItem((current) => ({ ...current, ...updated }));
+      setMessage(action === "resolve" ? "Your listing is marked resolved." : "Your listing has been removed.");
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setSaving(false);
+    }
+  }
 
   return (
     <article className="managed-card">
       <div className="managed-heading">
         <div>
           <span className={`item-type ${item.type}`}>{item.type}</span>
-          <h2>{item.title}</h2><p>{item.category} · {item.location} · {itemStatusLabels[item.status] || item.status}</p>
+          <h2>{item.title}</h2>
+          <p>{item.category} · {item.location} · {itemStatusLabels[item.status] || item.status} · {itemStatusLabels[item.moderation_status] || item.moderation_status}</p>
+        </div>
+        <div className="owner-listing-actions">
+          {item.status === "open" && item.moderation_status !== "removed" ? (
+            <button className="button button-light" type="button" disabled={saving} onClick={() => { setEditing((current) => !current); setError(""); setMessage(""); }}>
+              {editing ? "Cancel edit" : "Edit report"}
+            </button>
+          ) : null}
+          {item.status === "open" && item.moderation_status === "published" ? (
+            <button className="button button-light" type="button" disabled={saving} onClick={() => changeOwnerStatus("resolve")}>Mark resolved</button>
+          ) : null}
+          {item.moderation_status !== "removed" ? (
+            <button className="button button-light" type="button" disabled={saving} onClick={() => changeOwnerStatus("remove")}>Remove listing</button>
+          ) : null}
         </div>
       </div>
-      {item.storage_location ? <p className="private-contact">Stored at: {item.storage_location}</p> : null}
-      <ItemPhoto item={item} />
-      <p className="private-contact">Your contact: <a href={`mailto:${item.contact_email}`}>{item.contact_email}</a></p>
-      <h3>Claims ({claims.length})</h3>
-      {!claims.length ? <p className="empty-inline">No claims yet.</p> : null}
-      <div className="claim-list">
-        {claims.map((claim) => (
-          <div className="claim-card" key={claim.id}>
-            <div className="claim-details">
-              <b>{claim.claimant_name}<span className={`claim-status ${claim.status}`}>{claim.status}</span></b>
-              <a href={`mailto:${claim.claimant_email}`}>{claim.claimant_email}</a>
-              <p>{claim.message}</p>
-            </div>
+      {item.moderation_status === "rejected" && item.moderation_reason ? <p className="form-message error-message">Moderator feedback: {item.moderation_reason}</p> : null}
+      {latestRevision ? (
+        <p className={latestRevision.status === "rejected" ? "form-message error-message" : "privacy-note"}>
+          {latestRevision.status === "pending_review"
+            ? "Your latest edit is awaiting moderator review."
+            : latestRevision.status === "rejected"
+              ? `Your latest edit was rejected${latestRevision.moderation_reason ? `: ${latestRevision.moderation_reason}` : "."}`
+              : "Your latest edit was approved."}
+        </p>
+      ) : null}
+      {message ? <SuccessMessage>{message}</SuccessMessage> : null}
+      {editing ? (
+        <form className="feature-form edit-report-form" onSubmit={submitEdit}>
+          <label>Item name<input name="title" required maxLength="120" defaultValue={item.title} /></label>
+          <label>Description<textarea name="description" rows="4" required maxLength="2000" defaultValue={item.description} /></label>
+          <label>Category
+            <select name="category" required defaultValue={item.category}>
+              {categories.map((category) => <option key={category}>{category}</option>)}
+            </select>
+          </label>
+          <label>Location<input name="location" required maxLength="160" defaultValue={item.location} /></label>
+          <label>Date<input name="eventDate" type="date" required defaultValue={String(item.event_date).slice(0, 10)} /></label>
+          <label>Public display name<input name="publicName" maxLength="100" defaultValue={item.public_name || ""} /></label>
+          <label>Public contact method<input name="publicContact" maxLength="254" defaultValue={item.public_contact || ""} /></label>
+          <p className="edit-report-note">Photos and private contact details can’t be changed here. Edits are reviewed before appearing on the listing.</p>
+          <ErrorMessage>{error}</ErrorMessage>
+          <div className="edit-report-actions">
+            <button className="button button-light" type="button" onClick={() => setEditing(false)} disabled={saving}>Cancel</button>
+            <button className="button button-dark" type="submit" disabled={saving}>{saving ? "Submitting…" : "Submit changes"}</button>
           </div>
-        ))}
-      </div>
+        </form>
+      ) : null}
+      <ItemPhoto item={item} />
     </article>
   );
 }
@@ -1046,6 +1303,7 @@ function ManagedReport({ report, onChange }) {
 function ManagePage() {
   const { user, loading: authLoading } = useAuth();
   const [reports, setReports] = useState([]);
+  const [warnings, setWarnings] = useState([]);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
 
@@ -1066,6 +1324,14 @@ function ManagePage() {
           } catch (requestError) {
             errors.push(requestError.message);
           }
+          try {
+            const moderation = await apiRequest("/manage/moderation");
+            if (active) setWarnings(moderation.warnings);
+          } catch (requestError) {
+            errors.push(requestError.message);
+          }
+        } else if (active) {
+          setWarnings([]);
         }
         const saved = JSON.parse(localStorage.getItem(managedItemsKey) || "{}");
         const results = await Promise.all(Object.entries(saved).map(async ([id, managementToken]) => {
@@ -1095,14 +1361,19 @@ function ManagePage() {
 
   return (
     <main className="feature-page page-width">
-      <PageIntro label="Manage reports" description="View reports and claims. Campus staff handle verification, claim decisions, and item status.">Your Reports</PageIntro>
-      <p className="privacy-note">Sign in to see reports created with your account. Older reports may still be available in the browser where they were created.</p>
+      <PageIntro label="Manage reports" description="You manage your listings. Moderators review posts and edits; use private chat to connect about an item.">Your Reports</PageIntro>
+      {!authLoading && !user ? <p className="privacy-note">Sign in to see reports created with your account. Older reports may still be available in the browser where they were created.</p> : null}
+      {warnings.length ? (
+        <section className="moderation-warning-list" aria-label="Account warnings">
+          <h2>Account notices</h2>
+          {warnings.map((warning) => <p className="form-message error-message" key={`${warning.created_at}-${warning.reason}`}>Moderator warning: {warning.reason}</p>)}
+        </section>
+      ) : null}
       <ErrorMessage>{error}</ErrorMessage>
       {loading ? <p className="empty-state">Loading your reports…</p> : null}
       {!loading && !reports.length ? (
         <div className="empty-state">
           <b>{user ? "No reports found for this account." : "Sign in to see your reports."}</b>
-          <span>Signed-in account reports are available across your devices.</span>
           {user
             ? <Link className="text-link" to="/report">Report an Item <ArrowIcon /></Link>
             : <Link className="text-link" to="/sign-in">Sign in <ArrowIcon /></Link>}
@@ -1110,6 +1381,158 @@ function ManagePage() {
       ) : null}
       <div className="managed-list">
         {reports.map((report) => <ManagedReport key={report.item.id} report={report} />)}
+      </div>
+    </main>
+  );
+}
+
+function ChatConversation({ conversation, onChanged }) {
+  const [messages, setMessages] = useState([]);
+  const [message, setMessage] = useState("");
+  const [reportReason, setReportReason] = useState("");
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  async function loadMessages() {
+    setError("");
+    try {
+      const result = await apiRequest(`/chat/conversations/${conversation.id}/messages`);
+      setMessages(result.messages);
+    } catch (requestError) {
+      setError(requestError.message);
+    }
+  }
+
+  useEffect(() => { loadMessages(); }, [conversation.id]);
+
+  async function sendMessage(event) {
+    event.preventDefault();
+    if (!message.trim()) return;
+    setSaving(true);
+    setError("");
+    try {
+      await apiRequest(`/chat/conversations/${conversation.id}/messages`, {
+        method: "POST",
+        body: JSON.stringify({ message }),
+      });
+      setMessage("");
+      await loadMessages();
+      onChanged();
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function performChatAction(action) {
+    const reason = reportReason.trim();
+    if (action === "report" && !reason) {
+      setError("Enter a reason to report this chat.");
+      return;
+    }
+    setSaving(true);
+    setError("");
+    setNotice("");
+    try {
+      await apiRequest(`/chat/conversations/${conversation.id}/${action}`, {
+        method: "POST",
+        ...(action === "report" ? { body: JSON.stringify({ reason }) } : {}),
+      });
+      setNotice(action === "report" ? "Chat reported to moderators." : "This conversation was blocked.");
+      setReportReason("");
+      await loadMessages();
+      onChanged();
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <article className="managed-card chat-conversation">
+      <div className="managed-heading">
+        <div><h2>{conversation.title}</h2><p>{conversation.participant_role} · Updated {new Date(conversation.updated_at).toLocaleString()}</p></div>
+        <span className={`status-badge ${conversation.status}`}>{conversation.status}</span>
+      </div>
+      <div className="reported-chat-messages">
+        {!messages.length ? <p className="empty-inline">No messages yet.</p> : null}
+        {messages.map((entry) => <p key={entry.id}><b>{entry.sender_kind === "management" ? "Listing owner" : entry.sender_kind}:</b> {entry.message}</p>)}
+      </div>
+      {conversation.status !== "blocked" ? (
+        <>
+          <form onSubmit={sendMessage}>
+            <label>Message<textarea value={message} onChange={(event) => setMessage(event.target.value)} maxLength="2000" rows="2" required /></label>
+            <button className="button button-dark" type="submit" disabled={saving}>Send message</button>
+          </form>
+          <label>Report reason<input value={reportReason} onChange={(event) => setReportReason(event.target.value)} maxLength="1000" /></label>
+          <div className="edit-report-actions">
+            <button className="button button-light" type="button" disabled={saving} onClick={() => performChatAction("report")}>Report chat</button>
+            <button className="button button-light" type="button" disabled={saving} onClick={() => performChatAction("block")}>Block participant</button>
+          </div>
+        </>
+      ) : <p className="privacy-note">This conversation is blocked.</p>}
+      <ErrorMessage>{error}</ErrorMessage>
+      <SuccessMessage>{notice}</SuccessMessage>
+    </article>
+  );
+}
+
+function ChatsPage() {
+  const [conversations, setConversations] = useState([]);
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [refreshKey, setRefreshKey] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    async function loadConversations() {
+      setLoading(true);
+      setError("");
+      try {
+        const result = await apiRequest("/chat/conversations");
+        const saved = JSON.parse(localStorage.getItem(managedItemsKey) || "{}");
+        const legacyResults = await Promise.all(Object.entries(saved).map(async ([, managementToken]) => {
+          try {
+            return await apiRequest("/chat/conversations", {
+              headers: { "X-Management-Token": managementToken },
+            });
+          } catch (requestError) {
+            return { error: requestError.message, conversations: [] };
+          }
+        }));
+        const legacyErrors = legacyResults.filter((entry) => entry.error);
+        const allConversations = [...result.conversations, ...legacyResults.flatMap((entry) => entry.conversations)];
+        const unique = new Map(allConversations.map((conversation) => [String(conversation.id), conversation]));
+        if (active) {
+          setConversations([...unique.values()]);
+          if (legacyErrors.length) setError("Some saved legacy chats could not be loaded. Check My Reports for saved listing access.");
+        }
+      } catch (requestError) {
+        if (active) setError(requestError.message);
+      } finally {
+        if (active) setLoading(false);
+      }
+    }
+    loadConversations();
+    return () => { active = false; };
+  }, [refreshKey]);
+
+  return (
+    <main className="feature-page page-width">
+      <PageIntro label="Private conversations" description="Chats are private between the listing owner and the interested person. Moderators can access a conversation only after it is reported.">
+        Your Chats
+      </PageIntro>
+      <p className="privacy-note">Guest chats stay available in this browser. You may lose access if browser data is cleared or you change devices before signing in.</p>
+      <ErrorMessage>{error}</ErrorMessage>
+      {loading ? <p className="empty-state">Loading your chats…</p> : null}
+      {!loading && !conversations.length ? <div className="empty-state"><b>No conversations yet.</b><Link className="text-link" to="/browse">Browse listings <ArrowIcon /></Link></div> : null}
+      <div className="managed-list">
+        {conversations.map((conversation) => (
+          <ChatConversation key={conversation.id} conversation={conversation} onChanged={() => setRefreshKey((current) => current + 1)} />
+        ))}
       </div>
     </main>
   );
@@ -1159,7 +1582,7 @@ function StaffLoginPage() {
 
   return (
     <main className="feature-page page-width">
-      <PageIntro label="Campus staff" description="Sign in to receive, verify, and manage found items and claims.">
+      <PageIntro label="Moderation" description="Sign in to review listings, reported chats, and account conduct.">
         Staff Login
       </PageIntro>
       <form className="feature-form staff-login-form" onSubmit={submitLogin}>
@@ -1186,71 +1609,268 @@ function StaffLoginPage() {
   );
 }
 
-function StaffItemCard({ item, busy, onAction }) {
-  const [storageLocation, setStorageLocation] = useState(item.storage_location || "");
-  const pendingClaims = item.claims.filter((claim) => claim.status === "pending");
+function ListingModerationCard({ item, token, onChanged }) {
+  const [reason, setReason] = useState("");
+  const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
+  const actions = item.moderation_status === "pending_review"
+    ? [["approve", "Approve"], ["reject", "Reject"], ["remove", "Remove"]]
+    : item.moderation_status === "published"
+      ? [["hide", "Hide"], ["remove", "Remove"]]
+      : item.moderation_status === "rejected" || item.moderation_status === "hidden"
+        ? [["approve", "Approve"], ["remove", "Remove"]]
+        : [];
+
+  async function moderate(action) {
+    if (action !== "approve" && !reason.trim()) {
+      setError("Enter a reason for this moderation action.");
+      return;
+    }
+    setSaving(true);
+    setError("");
+    try {
+      await staffRequest(`/staff/items/${item.id}/moderation`, token, {
+        method: "PATCH",
+        body: JSON.stringify({ action, reason }),
+      });
+      setReason("");
+      onChanged();
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setSaving(false);
+    }
+  }
 
   return (
-    <article className="managed-card staff-item-card">
+    <article className="managed-card moderation-card">
       <div className="managed-heading">
         <div>
           <span className={`item-type ${item.type}`}>{item.type}</span>
-          <span className={`status-badge ${item.status}`}>{itemStatusLabels[item.status] || item.status}</span>
+          <span className={`status-badge ${item.moderation_status}`}>{itemStatusLabels[item.moderation_status]}</span>
           <h2>{item.title}</h2>
           <p>{item.category} · {item.location} · {new Date(item.event_date).toLocaleDateString()}</p>
         </div>
       </div>
       <p>{item.description}</p>
       <ItemPhoto item={item} />
-      <p className="private-contact">Reporter: {item.contact_name} · <a href={`mailto:${item.contact_email}`}>{item.contact_email}</a></p>
-      {item.storage_location ? <p className="private-contact">Storage: {item.storage_location}</p> : null}
-      {item.status === "with_finder" && item.type === "found" ? (
-        <form className="staff-action-row" onSubmit={(event) => {
-          event.preventDefault();
-          onAction(item.id, "receive", { storageLocation });
-        }}>
-          <label>Storage location<input value={storageLocation} onChange={(event) => setStorageLocation(event.target.value)} required maxLength="160" placeholder="Office, cabinet, or room" /></label>
-          <button className="button button-dark" type="submit" disabled={busy}>Receive item</button>
-        </form>
-      ) : null}
-      {item.status === "received_by_staff" ? (
-        <button className="button button-dark" type="button" disabled={busy} onClick={() => onAction(item.id, "verify")}>Verify item details</button>
-      ) : null}
-      {(item.status === "verified" || item.status === "awaiting_claim_review") && pendingClaims.length ? (
-        <div className="staff-action-row">
-          <p>Verify claim details before approving. Approval enables pickup.</p>
+      {item.owner_uid ? <p className="private-contact">Account ID: <code>{item.owner_uid}</code></p> : <p className="private-contact">Legacy listing without a linked account.</p>}
+      {item.moderation_reason ? <p className="form-message error-message">Previous reason: {item.moderation_reason}</p> : null}
+      {actions.length ? (
+        <div className="moderation-actions">
+          {actions.some(([action]) => action !== "approve") ? (
+            <label>Reason for rejection, hiding, or removal
+              <textarea value={reason} onChange={(event) => setReason(event.target.value)} maxLength="1000" rows="2" />
+            </label>
+          ) : null}
+          <div className="edit-report-actions">
+            {actions.map(([action, label]) => (
+              <button
+                className={action === "approve" ? "button button-dark" : "button button-light"}
+                key={action}
+                type="button"
+                disabled={saving}
+                onClick={() => moderate(action)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
         </div>
       ) : null}
-      {item.status === "approved_for_pickup" ? (
-        <button className="button button-dark" type="button" disabled={busy} onClick={() => onAction(item.id, "resolve")}>Mark returned / resolved</button>
-      ) : null}
-      {item.status === "resolved" ? (
-        <button className="button button-light" type="button" disabled={busy} onClick={() => onAction(item.id, "reopen")}>Reopen case</button>
-      ) : null}
-      <h3>Claims ({item.claims.length})</h3>
-      {!item.claims.length ? <p className="empty-inline">No claims yet.</p> : null}
-      <div className="claim-list">
-        {item.claims.map((claim) => (
-          <div className="claim-card" key={claim.id}>
-            <div className="claim-details">
-              <b>{claim.claimant_name}<span className={`claim-status ${claim.status}`}>{claim.status}</span></b>
-              <a href={`mailto:${claim.claimant_email}`}>{claim.claimant_email}</a>
-              <p>{claim.message}</p>
-            </div>
-            {claim.status === "pending" && (
-              ["verified", "awaiting_claim_review"].includes(item.status) ||
-              (item.type === "lost" && item.status === "lost_reported")
-            ) ? (
-              <div className="claim-actions">
-                <button className="button button-light" type="button" disabled={busy} onClick={() => onAction(item.id, "claim", { claimId: claim.id, status: "declined" })}>Reject</button>
-                {item.type === "found" ? (
-                  <button className="button button-dark" type="button" disabled={busy} onClick={() => onAction(item.id, "claim", { claimId: claim.id, status: "approved" })}>Approve for pickup</button>
-                ) : null}
-              </div>
-            ) : null}
-          </div>
-        ))}
+      <ErrorMessage>{error}</ErrorMessage>
+    </article>
+  );
+}
+
+function RevisionModerationCard({ revision, token, onChanged }) {
+  const [reason, setReason] = useState("");
+  const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  async function moderate(action) {
+    if (action === "reject" && !reason.trim()) {
+      setError("Enter a reason for rejecting this edit.");
+      return;
+    }
+    setSaving(true);
+    setError("");
+    try {
+      await staffRequest(`/staff/revisions/${revision.id}/moderation`, token, {
+        method: "PATCH",
+        body: JSON.stringify({ action, reason }),
+      });
+      onChanged();
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <article className="managed-card moderation-card">
+      <div className="managed-heading">
+        <div>
+          <span className={`item-type ${revision.type}`}>{revision.type} edit</span>
+          <h2>{revision.title}</h2>
+          <p>Current listing: {revision.current_title} · {revision.category} · {revision.location}</p>
+        </div>
       </div>
+      <p>{revision.description}</p>
+      <ItemPhoto item={revision} />
+      {revision.owner_uid ? <p className="private-contact">Account ID: <code>{revision.owner_uid}</code></p> : null}
+      <label>Reason if rejecting this edit
+        <textarea value={reason} onChange={(event) => setReason(event.target.value)} maxLength="1000" rows="2" />
+      </label>
+      <div className="edit-report-actions">
+        <button className="button button-light" type="button" disabled={saving} onClick={() => moderate("reject")}>Reject edit</button>
+        <button className="button button-dark" type="button" disabled={saving} onClick={() => moderate("approve")}>Approve edit</button>
+      </div>
+      <ErrorMessage>{error}</ErrorMessage>
+    </article>
+  );
+}
+
+function UserModerationPanel({ token }) {
+  const [uid, setUid] = useState("");
+  const [reason, setReason] = useState("");
+  const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  async function moderate(action) {
+    if (!uid.trim() || !reason.trim()) {
+      setError("Enter the account ID and a reason.");
+      return;
+    }
+    setSaving(true);
+    setError("");
+    setMessage("");
+    try {
+      await staffRequest(`/staff/users/${encodeURIComponent(uid.trim())}/moderation`, token, {
+        method: "POST",
+        body: JSON.stringify({ action, reason }),
+      });
+      setMessage(`Account ${action} action recorded.`);
+      if (action === "warn") setReason("");
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <section className="feature-form staff-user-moderation">
+      <h2>Account moderation</h2>
+      <p>Use the account ID shown on a listing. Warnings are shown to the account owner. Suspensions block posting and owner controls.</p>
+      <label>Account ID<input value={uid} onChange={(event) => setUid(event.target.value)} maxLength="128" required /></label>
+      <label>Reason<textarea value={reason} onChange={(event) => setReason(event.target.value)} maxLength="1000" rows="3" required /></label>
+      <ErrorMessage>{error}</ErrorMessage>
+      <SuccessMessage>{message}</SuccessMessage>
+      <div className="edit-report-actions">
+        <button className="button button-light" type="button" disabled={saving} onClick={() => moderate("warn")}>Warn account</button>
+        <button className="button button-dark" type="button" disabled={saving} onClick={() => moderate("suspend")}>Suspend account</button>
+        <button className="button button-light" type="button" disabled={saving} onClick={() => moderate("unsuspend")}>Lift suspension</button>
+      </div>
+    </section>
+  );
+}
+
+function ChatReportCard({ report, token, onChanged }) {
+  const [messages, setMessages] = useState(null);
+  const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  async function viewConversation() {
+    setError("");
+    try {
+      const result = await staffRequest(`/chat/moderation/conversations/${report.conversation_id}`, token);
+      setMessages(result.messages);
+    } catch (requestError) {
+      setError(requestError.message);
+    }
+  }
+
+  async function closeReport(action) {
+    setSaving(true);
+    setError("");
+    try {
+      await staffRequest(`/chat/moderation/reports/${report.id}`, token, {
+        method: "PATCH",
+        body: JSON.stringify({ action }),
+      });
+      setMessages(null);
+      onChanged();
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <article className="managed-card moderation-card">
+      <h2>{report.title}</h2>
+      <p><b>Report reason:</b> {report.reason}</p>
+      <p className="private-contact">Reported {new Date(report.created_at).toLocaleString()}</p>
+      {messages === null ? (
+        <button className="button button-light" type="button" onClick={viewConversation}>View reported conversation</button>
+      ) : (
+        <div className="reported-chat-messages">
+          {messages.map((message) => (
+            <p key={message.id}><b>{message.sender_kind}:</b> {message.message}</p>
+          ))}
+          <div className="edit-report-actions">
+            <button className="button button-light" type="button" disabled={saving} onClick={() => closeReport("dismissed")}>Dismiss report</button>
+            <button className="button button-dark" type="button" disabled={saving} onClick={() => closeReport("reviewed")}>Mark reviewed</button>
+          </div>
+        </div>
+      )}
+      <ErrorMessage>{error}</ErrorMessage>
+    </article>
+  );
+}
+
+function ListingReportCard({ report, token, onChanged }) {
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  async function closeReport(action) {
+    setSaving(true);
+    setError("");
+    try {
+      await staffRequest(`/staff/listing-reports/${report.id}`, token, {
+        method: "PATCH",
+        body: JSON.stringify({ action }),
+      });
+      onChanged();
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <article className="managed-card moderation-card">
+      <div className="managed-heading">
+        <div>
+          <span className={`item-type ${report.type}`}>{report.type}</span>
+          <span className={`status-badge ${report.moderation_status}`}>{itemStatusLabels[report.moderation_status]}</span>
+          <h2>{report.title}</h2>
+          <p>{report.category} · {report.location} · Reported {new Date(report.created_at).toLocaleString()}</p>
+        </div>
+      </div>
+      <p>{report.description}</p>
+      <ItemPhoto item={report} />
+      <p><b>Report reason:</b> {report.reason}</p>
+      <div className="edit-report-actions">
+        <button className="button button-light" type="button" disabled={saving} onClick={() => closeReport("dismissed")}>Dismiss report</button>
+        <button className="button button-dark" type="button" disabled={saving} onClick={() => closeReport("reviewed")}>Mark reviewed</button>
+      </div>
+      <ErrorMessage>{error}</ErrorMessage>
     </article>
   );
 }
@@ -1259,11 +1879,15 @@ function StaffDashboardPage() {
   const navigate = useNavigate();
   const [token, setToken] = useState(() => sessionStorage.getItem(staffTokenKey) || "");
   const [username, setUsername] = useState("");
-  const [status, setStatus] = useState("active");
+  const [tab, setTab] = useState("listings");
+  const [listingStatus, setListingStatus] = useState("pending_review");
   const [items, setItems] = useState([]);
+  const [revisions, setRevisions] = useState([]);
+  const [listingReports, setListingReports] = useState([]);
+  const [reports, setReports] = useState([]);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
-  const [busyItem, setBusyItem] = useState(null);
+  const [refreshKey, setRefreshKey] = useState(0);
 
   useEffect(() => {
     let active = true;
@@ -1272,12 +1896,24 @@ function StaffDashboardPage() {
         navigate("/staff/login", { replace: true });
         return;
       }
+      setLoading(true);
       try {
         const session = await staffRequest("/staff/auth/session", token);
-        const result = await staffRequest(`/staff/items?status=${encodeURIComponent(status)}`, token);
+        if (tab === "listings") {
+          const result = await staffRequest(`/staff/items?status=${encodeURIComponent(listingStatus)}`, token);
+          if (active) setItems(result.items);
+        } else if (tab === "edits") {
+          const result = await staffRequest("/staff/revisions", token);
+          if (active) setRevisions(result.revisions);
+        } else if (tab === "chats") {
+          const result = await staffRequest("/chat/moderation/reports", token);
+          if (active) setReports(result.reports);
+        } else if (tab === "listingReports") {
+          const result = await staffRequest("/staff/listing-reports", token);
+          if (active) setListingReports(result.reports);
+        }
         if (active) {
           setUsername(session.username);
-          setItems(result.items);
           setError("");
         }
       } catch (requestError) {
@@ -1292,30 +1928,9 @@ function StaffDashboardPage() {
         if (active) setLoading(false);
       }
     }
-    setLoading(true);
     loadDashboard();
     return () => { active = false; };
-  }, [token, status, navigate]);
-
-  async function performAction(itemId, action, body = {}) {
-    setBusyItem(itemId);
-    setError("");
-    const endpoint = action === "claim"
-      ? `/staff/items/${itemId}/claims/${body.claimId}`
-      : `/staff/items/${itemId}/${action}`;
-    try {
-      await staffRequest(endpoint, token, {
-        method: "PATCH",
-        ...(action === "receive" || action === "claim" ? { body: JSON.stringify(action === "receive" ? body : { status: body.status }) } : {}),
-      });
-      const result = await staffRequest(`/staff/items?status=${encodeURIComponent(status)}`, token);
-      setItems(result.items);
-    } catch (requestError) {
-      setError(requestError.message);
-    } finally {
-      setBusyItem(null);
-    }
-  }
+  }, [token, tab, listingStatus, refreshKey, navigate]);
 
   async function logout() {
     try {
@@ -1329,68 +1944,63 @@ function StaffDashboardPage() {
     }
   }
 
+  const refresh = () => setRefreshKey((current) => current + 1);
+  const tabLabels = { listings: "Listings", edits: "Pending edits", listingReports: "Listing reports", chats: "Reported chats", users: "Accounts" };
+
   return (
     <main className="feature-page page-width">
-      <PageIntro label="Staff operations" description="Receive found items, verify details, and review claims before approving pickup.">
-        Staff dashboard
+      <PageIntro label="Moderation" description="Review listing posts and edits, investigate reported chats, and take account moderation actions.">
+        Moderation dashboard
       </PageIntro>
       <div className="staff-dashboard-toolbar">
         <span>Signed in as {username || "staff"}</span>
-        <label>Filter by status
-          <select value={status} onChange={(event) => setStatus(event.target.value)}>
-            <option value="active">All active</option>
-            {Object.entries(itemStatusLabels).map(([value, label]) => <option value={value} key={value}>{label}</option>)}
-            <option value="all">All reports</option>
-          </select>
-        </label>
         <button className="button button-light" type="button" onClick={logout}>Sign out</button>
       </div>
-      <ErrorMessage>{error}</ErrorMessage>
-      {loading ? <p className="empty-state">Loading reports…</p> : null}
-      {!loading && !items.length ? <div className="empty-state"><b>No reports in this view.</b></div> : null}
-      <div className="managed-list">
-        {items.map((item) => (
-          <StaffItemCard key={item.id} item={item} busy={busyItem === item.id} onAction={performAction} />
+      <div className="staff-moderation-tabs" role="tablist" aria-label="Moderation areas">
+        {Object.entries(tabLabels).map(([key, label]) => (
+          <button className={`button ${tab === key ? "button-dark" : "button-light"}`} type="button" role="tab" aria-selected={tab === key} key={key} onClick={() => setTab(key)}>{label}</button>
         ))}
       </div>
+      {tab === "listings" ? (
+        <label className="moderation-filter">Listing status
+          <select value={listingStatus} onChange={(event) => setListingStatus(event.target.value)}>
+            <option value="pending_review">Pending review</option>
+            <option value="published">Published</option>
+            <option value="rejected">Rejected</option>
+            <option value="hidden">Hidden</option>
+            <option value="removed">Removed</option>
+            <option value="all">All listings</option>
+          </select>
+        </label>
+      ) : null}
+      <ErrorMessage>{error}</ErrorMessage>
+      {loading ? <p className="empty-state">Loading moderation queue…</p> : null}
+      {!loading && tab === "listings" ? (
+        <div className="managed-list">
+          {!items.length ? <div className="empty-state"><b>No listings in this queue.</b></div> : null}
+          {items.map((item) => <ListingModerationCard key={item.id} item={item} token={token} onChanged={refresh} />)}
+        </div>
+      ) : null}
+      {!loading && tab === "edits" ? (
+        <div className="managed-list">
+          {!revisions.length ? <div className="empty-state"><b>No pending edits.</b></div> : null}
+          {revisions.map((revision) => <RevisionModerationCard key={revision.id} revision={revision} token={token} onChanged={refresh} />)}
+        </div>
+      ) : null}
+      {!loading && tab === "chats" ? (
+        <div className="managed-list">
+          {!reports.length ? <div className="empty-state"><b>No open chat reports.</b></div> : null}
+          {reports.map((report) => <ChatReportCard key={report.id} report={report} token={token} onChanged={refresh} />)}
+        </div>
+      ) : null}
+      {!loading && tab === "listingReports" ? (
+        <div className="managed-list">
+          {!listingReports.length ? <div className="empty-state"><b>No open listing reports.</b></div> : null}
+          {listingReports.map((report) => <ListingReportCard key={report.id} report={report} token={token} onChanged={refresh} />)}
+        </div>
+      ) : null}
+      {tab === "users" ? <UserModerationPanel token={token} /> : null}
     </main>
-  );
-}
-
-function ScrollButtons() {
-  const [canUp, setCanUp] = useState(false);
-  const [canDown, setCanDown] = useState(false);
-
-  useEffect(() => {
-    function update() {
-      const { scrollY, innerHeight } = window;
-      const max = document.documentElement.scrollHeight - innerHeight;
-      setCanUp(scrollY > 120);
-      setCanDown(max > 120 && scrollY < max - 120);
-    }
-    update();
-    window.addEventListener("scroll", update, { passive: true });
-    window.addEventListener("resize", update);
-    const observer = new ResizeObserver(update);
-    observer.observe(document.body);
-    return () => {
-      window.removeEventListener("scroll", update);
-      window.removeEventListener("resize", update);
-      observer.disconnect();
-    };
-  }, []);
-
-  const scrollTo = (top) => window.scrollTo({ top, behavior: "smooth" });
-
-  return (
-    <div className="scroll-buttons" aria-label="Page scroll controls">
-      <button className="scroll-button" type="button" disabled={!canUp} onClick={() => scrollTo(0)} aria-label="Scroll to top">
-        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m6 15 6-6 6 6" /></svg>
-      </button>
-      <button className="scroll-button" type="button" disabled={!canDown} onClick={() => scrollTo(document.documentElement.scrollHeight)} aria-label="Scroll to bottom">
-        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
-      </button>
-    </div>
   );
 }
 
@@ -1416,6 +2026,7 @@ export default function App() {
         <Route path="/browse" element={<BrowsePage />} />
         <Route path="/report" element={<RequireFirebaseSignIn><ReportPage /></RequireFirebaseSignIn>} />
         <Route path="/manage" element={<ManagePage />} />
+        <Route path="/chats" element={<ChatsPage />} />
         <Route path="/sign-in" element={<SignInPage />} />
         <Route path="/auth/complete" element={<EmailLinkCompletePage />} />
         <Route path="/staff/login" element={<StaffLoginPage />} />
@@ -1423,7 +2034,6 @@ export default function App() {
         <Route path="*" element={<NotFoundPage />} />
       </Routes>
       <Footer />
-      <ScrollButtons />
     </>
   );
 }

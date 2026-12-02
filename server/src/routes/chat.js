@@ -2,10 +2,18 @@ const crypto = require("node:crypto");
 const express = require("express");
 const pool = require("../config/db");
 const { requireStaff } = require("./staffAuth");
+const { optionalFirebaseUser, requireNotSuspendedIfPresent } = require("../lib/firebaseAuth");
 
 const router = express.Router();
 const guestCookieName = "refound_guest";
 const messageLimits = new Map();
+router.use((req, res, next) => {
+  if (req.path.startsWith("/moderation/")) return next();
+  return optionalFirebaseUser(req, res, (error) => {
+    if (error) return next(error);
+    return requireNotSuspendedIfPresent(req, res, next);
+  });
+});
 
 function asyncHandler(handler) {
   return (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
@@ -15,6 +23,27 @@ function invalid(message) {
   const error = new Error(message);
   error.status = 400;
   return error;
+}
+
+function conflict(message) {
+  const error = new Error(message);
+  error.status = 409;
+  return error;
+}
+
+async function transaction(callback) {
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    const result = await callback(connection);
+    await connection.commit();
+    return result;
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
 }
 
 function parseId(value) {
@@ -47,6 +76,18 @@ function guestIdentity(req, res) {
   return { kind: "guest", token, keyHash: hash(token) };
 }
 
+function chatIdentity(req, res) {
+  if (req.firebaseUser) {
+    return {
+      kind: "account",
+      key: `account:${hash(req.firebaseUser.uid)}`,
+      keyHash: hash(req.firebaseUser.uid),
+    };
+  }
+  const guest = guestIdentity(req, res);
+  return { ...guest, key: `guest:${guest.keyHash}` };
+}
+
 function rateLimited(req, res) {
   const ip = req.ip;
   const now = Date.now();
@@ -72,7 +113,7 @@ async function ensureGuestSession(token) {
 
 async function findItemForChat(itemId) {
   const [items] = await pool.execute(
-    "SELECT id, management_token_hash, title FROM items WHERE id = ? AND moderation_status = 'published'",
+    "SELECT id, owner_uid, management_token_hash, title FROM items WHERE id = ? AND moderation_status = 'published' AND status = 'open'",
     [itemId],
   );
   return items[0] || null;
@@ -84,20 +125,20 @@ router.post("/conversations", asyncHandler(async (req, res) => {
   if (!itemId) throw invalid("Listing ID is invalid.");
   const item = await findItemForChat(itemId);
   if (!item) return res.status(404).json({ error: "Published listing not found." });
-  const guest = guestIdentity(req, res);
-  await ensureGuestSession(guest.token);
+  const identity = chatIdentity(req, res);
+  if (identity.kind === "guest") await ensureGuestSession(identity.token);
 
-  const ownerKey = `management:${item.management_token_hash}`;
-  const interestedKey = `guest:${guest.keyHash}`;
+  const ownerKey = item.owner_uid ? `account:${hash(item.owner_uid)}` : `management:${item.management_token_hash}`;
+  if (ownerKey === identity.key) return res.status(400).json({ error: "You cannot start a chat on your own listing." });
   const [existing] = await pool.execute(
     "SELECT id, status FROM chat_conversations WHERE item_id = ? AND owner_key = ? AND interested_key = ?",
-    [itemId, ownerKey, interestedKey],
+    [itemId, ownerKey, identity.key],
   );
   let conversation = existing[0];
   if (!conversation) {
     const [result] = await pool.execute(
       "INSERT INTO chat_conversations (item_id, owner_key, interested_key) VALUES (?, ?, ?)",
-      [itemId, ownerKey, interestedKey],
+      [itemId, ownerKey, identity.key],
     );
     conversation = { id: result.insertId, status: "open" };
   }
@@ -105,35 +146,43 @@ router.post("/conversations", asyncHandler(async (req, res) => {
 }));
 
 router.get("/conversations", asyncHandler(async (req, res) => {
-  const guest = guestIdentity(req, res);
-  await ensureGuestSession(guest.token);
-  const interestedKey = `guest:${guest.keyHash}`;
+  const identity = chatIdentity(req, res);
+  if (identity.kind === "guest") await ensureGuestSession(identity.token);
+  const managementToken = req.get("x-management-token");
+  const legacyOwnerKey = typeof managementToken === "string" && /^[A-Za-z0-9_-]{43}$/.test(managementToken)
+    ? `management:${hash(managementToken)}`
+    : "";
   const [rows] = await pool.execute(
-    `SELECT c.id, c.item_id, c.status, c.updated_at, i.title
+    `SELECT c.id, c.item_id, c.status, c.updated_at, i.title, i.type,
+            CASE WHEN c.owner_key = ? THEN 'listing owner' ELSE 'interested person' END AS participant_role
      FROM chat_conversations c JOIN items i ON i.id = c.item_id
-     WHERE c.interested_key = ? OR c.owner_key = ?
+     WHERE c.interested_key = ? OR c.owner_key = ? OR c.owner_key = ?
      ORDER BY c.updated_at DESC LIMIT 100`,
-    [interestedKey, interestedKey],
+    [identity.key, identity.key, identity.key, legacyOwnerKey],
   );
   res.json({ conversations: rows });
 }));
 
 async function authorizeConversation(req, res, conversationId) {
-  const guest = guestIdentity(req, res);
-  await ensureGuestSession(guest.token);
-  const guestKey = `guest:${guest.keyHash}`;
+  const identity = chatIdentity(req, res);
+  if (identity.kind === "guest") await ensureGuestSession(identity.token);
   const managementToken = req.get("x-management-token");
-  const ownerKey = typeof managementToken === "string" && /^[A-Za-z0-9_-]{43}$/.test(managementToken)
+  const managementKey = typeof managementToken === "string" && /^[A-Za-z0-9_-]{43}$/.test(managementToken)
     ? `management:${hash(managementToken)}`
     : null;
   const [rows] = await pool.execute(
     `SELECT c.*, i.management_token_hash
      FROM chat_conversations c JOIN items i ON i.id = c.item_id
      WHERE c.id = ? AND (c.interested_key = ? OR c.owner_key = ? OR c.owner_key = ?)`,
-    [conversationId, guestKey, guestKey, ownerKey || ""],
+    [conversationId, identity.key, identity.key, managementKey || ""],
   );
-  if (!rows.length) return { guest, forbidden: true };
-  return { guest, conversation: rows[0], forbidden: false };
+  if (!rows.length) return { identity, forbidden: true };
+  return {
+    identity,
+    management: rows[0].owner_key === managementKey,
+    conversation: rows[0],
+    forbidden: false,
+  };
 }
 
 router.get("/conversations/:id/messages", asyncHandler(async (req, res) => {
@@ -142,7 +191,7 @@ router.get("/conversations/:id/messages", asyncHandler(async (req, res) => {
   const access = await authorizeConversation(req, res, id);
   if (access.forbidden) return res.status(404).json({ error: "Conversation not found." });
   const [messages] = await pool.execute(
-    "SELECT id, sender_kind, sender_key_hash, message, created_at FROM chat_messages WHERE conversation_id = ? ORDER BY created_at ASC LIMIT 500",
+    "SELECT id, sender_kind, message, created_at FROM chat_messages WHERE conversation_id = ? ORDER BY created_at ASC LIMIT 500",
     [id],
   );
   res.json({ messages });
@@ -157,12 +206,8 @@ router.post("/conversations/:id/messages", asyncHandler(async (req, res) => {
   if (access.conversation.status === "blocked") return res.status(403).json({ error: "This chat has been blocked." });
   const message = typeof req.body?.message === "string" ? req.body.message.trim() : "";
   if (!message || message.length > 2000) throw invalid("Message is required and must be at most 2000 characters.");
-  const managementToken = req.get("x-management-token");
-  const managementKey = typeof managementToken === "string" && /^[A-Za-z0-9_-]{43}$/.test(managementToken)
-    ? `management:${hash(managementToken)}`
-    : null;
-  const senderKind = managementKey === access.conversation.owner_key ? "management" : "guest";
-  const senderKeyHash = senderKind === "management" ? hash(managementToken) : access.guest.keyHash;
+  const senderKind = access.management ? "management" : access.identity.kind;
+  const senderKeyHash = access.management ? hash(req.get("x-management-token")) : access.identity.keyHash;
   await pool.execute(
     "INSERT INTO chat_messages (conversation_id, sender_kind, sender_key_hash, message) VALUES (?, ?, ?, ?)",
     [id, senderKind, senderKeyHash, message],
@@ -179,11 +224,15 @@ router.post("/conversations/:id/report", asyncHandler(async (req, res) => {
   if (access.forbidden) return res.status(404).json({ error: "Conversation not found." });
   const reason = typeof req.body?.reason === "string" ? req.body.reason.trim() : "";
   if (!reason || reason.length > 1000) throw invalid("A report reason is required and must be at most 1000 characters.");
-  await pool.execute(
-    "INSERT INTO chat_reports (conversation_id, reporter_kind, reporter_key_hash, reason) VALUES (?, 'guest', ?, ?)",
-    [id, access.guest.keyHash, reason],
-  );
-  await pool.execute("UPDATE chat_conversations SET status = 'reported' WHERE id = ?", [id]);
+  const reporterKind = access.management ? "management" : access.identity.kind;
+  const reporterKeyHash = access.management ? hash(req.get("x-management-token")) : access.identity.keyHash;
+  await transaction(async (connection) => {
+    await connection.execute(
+      "INSERT INTO chat_reports (conversation_id, reporter_kind, reporter_key_hash, reason) VALUES (?, ?, ?, ?)",
+      [id, reporterKind, reporterKeyHash, reason],
+    );
+    await connection.execute("UPDATE chat_conversations SET status = 'reported' WHERE id = ?", [id]);
+  });
   res.status(201).json({ ok: true });
 }));
 
@@ -199,7 +248,7 @@ router.post("/conversations/:id/block", asyncHandler(async (req, res) => {
 
 router.get("/moderation/reports", requireStaff, asyncHandler(async (req, res) => {
   const [reports] = await pool.execute(
-    `SELECT r.*, c.item_id, i.title
+    `SELECT r.id, r.conversation_id, r.reason, r.status, r.created_at, c.item_id, i.title
      FROM chat_reports r JOIN chat_conversations c ON c.id = r.conversation_id
      JOIN items i ON i.id = c.item_id
      WHERE r.status = 'open' ORDER BY r.created_at DESC LIMIT 200`,
@@ -207,19 +256,58 @@ router.get("/moderation/reports", requireStaff, asyncHandler(async (req, res) =>
   res.json({ reports });
 }));
 
+router.patch("/moderation/reports/:reportId", requireStaff, asyncHandler(async (req, res) => {
+  const reportId = parseId(req.params.reportId);
+  if (!reportId) throw invalid("Report ID is invalid.");
+  const action = req.body?.action;
+  if (!["reviewed", "dismissed"].includes(action)) {
+    throw invalid("Report action must be reviewed or dismissed.");
+  }
+  await transaction(async (connection) => {
+    const [reports] = await connection.execute(
+      "SELECT id, conversation_id, reason FROM chat_reports WHERE id = ? AND status = 'open' FOR UPDATE",
+      [reportId],
+    );
+    const report = reports[0];
+    if (!report) throw conflict("Open chat report not found.");
+    await connection.execute(
+      "UPDATE chat_reports SET status = ?, reviewed_at = CURRENT_TIMESTAMP WHERE id = ?",
+      [action, reportId],
+    );
+    await connection.execute(
+      "INSERT INTO moderation_actions (actor_staff_id, actor_username, target_type, target_id, action, reason) VALUES (?, ?, 'chat', ?, ?, ?)",
+      [
+        req.staffSession.session.userId,
+        req.staffSession.session.username,
+        String(report.conversation_id),
+        action === "reviewed" ? "review_chat_report" : "dismiss_chat_report",
+        report.reason,
+      ],
+    );
+  });
+  res.json({ report: { id: reportId, status: action } });
+}));
+
 router.get("/moderation/conversations/:id", requireStaff, asyncHandler(async (req, res) => {
   const id = parseId(req.params.id);
   if (!id) throw invalid("Conversation ID is invalid.");
-  const [reports] = await pool.execute("SELECT id FROM chat_reports WHERE conversation_id = ? AND status = 'open'", [id]);
-  if (!reports.length) return res.status(403).json({ error: "Moderator access requires an open chat report." });
-  const [messages] = await pool.execute(
-    "SELECT id, sender_kind, message, created_at FROM chat_messages WHERE conversation_id = ? ORDER BY created_at ASC LIMIT 500",
-    [id],
-  );
-  await pool.execute(
-    "INSERT INTO moderation_actions (actor_staff_id, actor_username, target_type, target_id, action) VALUES (?, ?, 'chat', ?, 'view_reported_conversation')",
-    [req.staffSession.session.userId, req.staffSession.session.username, String(id)],
-  );
+  const messages = await transaction(async (connection) => {
+    const [reports] = await connection.execute(
+      "SELECT id, reason FROM chat_reports WHERE conversation_id = ? AND status = 'open' FOR UPDATE",
+      [id],
+    );
+    if (!reports.length) return null;
+    const [conversationMessages] = await connection.execute(
+      "SELECT id, sender_kind, message, created_at FROM chat_messages WHERE conversation_id = ? ORDER BY created_at ASC LIMIT 500",
+      [id],
+    );
+    await connection.execute(
+      "INSERT INTO moderation_actions (actor_staff_id, actor_username, target_type, target_id, action, reason) VALUES (?, ?, 'chat', ?, 'view_reported_conversation', ?)",
+      [req.staffSession.session.userId, req.staffSession.session.username, String(id), reports[0].reason],
+    );
+    return conversationMessages;
+  });
+  if (!messages) return res.status(403).json({ error: "Moderator access requires an open chat report." });
   res.json({ messages });
 }));
 

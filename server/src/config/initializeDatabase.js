@@ -18,24 +18,12 @@ async function initializeDatabase() {
     "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'items'",
   );
   const itemColumnNames = new Set(itemColumns.map((column) => column.COLUMN_NAME));
-  if (!itemColumnNames.has("storage_location")) {
-    await pool.query("ALTER TABLE items ADD COLUMN storage_location VARCHAR(160) NULL");
-  }
   if (!itemColumnNames.has("photo_url")) {
     await pool.query("ALTER TABLE items ADD COLUMN photo_url VARCHAR(255) NULL");
   }
   if (!itemColumnNames.has("owner_uid")) {
     await pool.query("ALTER TABLE items ADD COLUMN owner_uid VARCHAR(128) NULL, ADD KEY idx_items_owner_uid (owner_uid)");
   }
-  if (!itemColumnNames.has("status_before_resolved")) {
-    await pool.query(
-      `ALTER TABLE items ADD COLUMN status_before_resolved ENUM(
-        'lost_reported', 'with_finder', 'received_by_staff', 'verified',
-        'awaiting_claim_review', 'approved_for_pickup'
-      ) NULL`,
-    );
-  }
-
   if (!itemColumnNames.has("public_name")) {
     await pool.query("ALTER TABLE items ADD COLUMN public_name VARCHAR(100) NOT NULL DEFAULT ''");
   }
@@ -56,40 +44,35 @@ async function initializeDatabase() {
   const [itemStatusColumns] = await pool.execute(
     "SELECT COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'items' AND COLUMN_NAME = 'status'",
   );
-  if (itemStatusColumns[0]?.COLUMN_TYPE.includes("'open'")) {
+  if (itemStatusColumns[0]?.COLUMN_TYPE !== "enum('open','resolved')") {
     await pool.query(
       `ALTER TABLE items MODIFY status ENUM(
         'open', 'resolved', 'lost_reported', 'with_finder', 'received_by_staff',
         'verified', 'awaiting_claim_review', 'approved_for_pickup'
-      ) NOT NULL DEFAULT 'lost_reported'`,
+      ) NOT NULL DEFAULT 'open'`,
     );
     await pool.query(
-      `UPDATE items SET status = CASE
-        WHEN status = 'open' AND type = 'found' THEN 'with_finder'
-        WHEN status = 'open' THEN 'lost_reported'
-        ELSE status
-      END`,
+      "UPDATE items SET status = CASE WHEN status = 'resolved' THEN 'resolved' ELSE 'open' END",
     );
-    await pool.query(
-      `ALTER TABLE items MODIFY status ENUM(
-        'lost_reported', 'with_finder', 'received_by_staff', 'verified',
-        'awaiting_claim_review', 'approved_for_pickup', 'resolved'
-      ) NOT NULL DEFAULT 'lost_reported'`,
-    );
+    await pool.query("ALTER TABLE items MODIFY status ENUM('open', 'resolved') NOT NULL DEFAULT 'open'");
   }
 
-  const [claimStatusColumns] = await pool.execute(
-    "SELECT COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'claims' AND COLUMN_NAME = 'status'",
+  const [actionColumns] = await pool.execute(
+    "SELECT COLUMN_TYPE, COLLATION_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'moderation_actions' AND COLUMN_NAME = 'target_id'",
   );
-  if (claimStatusColumns[0]?.COLUMN_TYPE.includes("'accepted'")) {
+  if (actionColumns[0]?.COLUMN_TYPE !== "varchar(128)" || actionColumns[0]?.COLLATION_NAME !== "utf8mb4_bin") {
     await pool.query(
-      "ALTER TABLE claims MODIFY status ENUM('pending', 'accepted', 'approved', 'declined') NOT NULL DEFAULT 'pending'",
-    );
-    await pool.query("UPDATE claims SET status = 'pending' WHERE status = 'accepted'");
-    await pool.query(
-      "ALTER TABLE claims MODIFY status ENUM('pending', 'approved', 'declined') NOT NULL DEFAULT 'pending'",
+      "ALTER TABLE moderation_actions MODIFY target_id VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL",
     );
   }
+  await pool.query(
+    `UPDATE chat_conversations c
+     JOIN items i ON i.id = c.item_id
+     SET c.owner_key = CONCAT('account:', SHA2(i.owner_uid, 256))
+     WHERE i.owner_uid IS NOT NULL
+       AND c.owner_key LIKE 'management:%'
+       AND c.owner_key <> CONCAT('account:', SHA2(i.owner_uid, 256))`,
+  );
 
   await createInitialStaffUser();
 }

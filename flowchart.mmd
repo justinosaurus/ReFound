@@ -1,31 +1,28 @@
-
 ```mermaid
 flowchart TD
-    A[Finder submits found-item details] --> B[Listing published: With finder, not yet received by staff]
-    B --> C[Staff contacts finder to arrange handoff]
-    B --> D{Claim submitted?}
-    D -- No --> E[Listing remains visible]
-    E --> D
-    D -- Yes --> F[Claim held pending staff verification]
-    F --> G[Staff coordinates item handoff]
-    C --> G
-    G --> H{Item handed to staff?}
-    H -- No --> I[Keep listing marked: With finder]
-    I --> G
-    H -- Yes --> J[Staff records receipt and storage location]
-    J --> K[Staff verifies item against report]
-    K --> L{Does it match the report?}
-    L -- No --> M[Staff investigates or updates the report]
-    M --> K
-    L -- Yes --> N[Update listing: Verified and held at desk]
-    N --> O{Pending claim?}
-    O -- No --> P[Keep item securely stored]
-    P --> O
-    O -- Yes --> Q[Staff reviews claim and verifies claimant]
-    Q --> R{Claim approved?}
-    R -- No --> S[Decline claim; keep listing open]
-    S --> O
-    R -- Yes --> T[Arrange pickup at the desk]
-    T --> U[Staff records handoff]
-    U --> V[Mark item returned and close listing]
-```
+    V[Visitor browses published listings] --> C{Interested in a listing?}
+    C -- Yes --> H[Start item-specific private chat]
+    H --> O[Listing owner and interested person coordinate directly]
+    O --> R{Item found or no longer available?}
+    R -- Yes --> U[Owner marks listing resolved]
+    R -- No --> O
+    O --> RM[Owner removes listing]
+    L --> RP[Owner edits listing]
+    RP --> Q[Edit is pending review; last approved version stays visible]
+    L --> I{Listing or chat reported?}
+    I -- Listing --> LR[Moderator reviews listing report]
+    I -- Chat --> CR[Moderator can inspect only the reported chat; access is audited]
+    LR --> M[Moderator may hide or remove the listing]
+    CR --> A[Moderator reviews or dismisses the chat report]
+    M --> S[Moderator may warn or suspend the responsible account]
+    V --> N[Owner submits a new listing]
+    N --> P[Pending moderator review]
+    P --> D{Moderator decision}
+    D -- Approve --> L[Listing is published]
+    D -- Reject --> J[Owner sees rejection reason]
+    J --> E[Owner edits and resubmits]
+    E --> P
+    Q --> Y{Moderator decision}
+    Y -- Approve --> Z[Approved revision becomes public]
+    Y -- Reject --> W[Owner sees edit feedback]
+    W --> E

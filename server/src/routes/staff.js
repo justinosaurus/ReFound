@@ -3,19 +3,7 @@ const pool = require("../config/db");
 const { requireStaff } = require("./staffAuth");
 
 const router = express.Router();
-const statuses = [
-  "lost_reported",
-  "with_finder",
-  "received_by_staff",
-  "verified",
-  "awaiting_claim_review",
-  "approved_for_pickup",
-  "resolved",
-  "pending_review",
-  "rejected",
-  "hidden",
-  "removed",
-];
+const statuses = ["pending_review", "published", "rejected", "hidden", "removed"];
 
 function asyncHandler(handler) {
   return (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
@@ -64,42 +52,22 @@ function conflict(message) {
 router.use(requireStaff);
 
 router.get("/items", asyncHandler(async (req, res) => {
-  const status = req.query.status || "active";
-  if (status !== "active" && status !== "all" && !statuses.includes(status)) {
+  const status = req.query.status || "pending_review";
+  if (status !== "all" && !statuses.includes(status)) {
     throw invalid("Status filter is invalid.");
   }
 
-  const conditions = [];
-  const values = [];
-  if (status === "active") conditions.push("status <> 'resolved'", "moderation_status NOT IN ('removed', 'hidden', 'rejected')");
-  if (["pending_review", "rejected", "hidden", "removed"].includes(status)) {
-    conditions.push("moderation_status = ?");
-    values.push(status);
-  } else if (status !== "active" && status !== "all") {
-    conditions.push("status = ?");
-    values.push(status);
-  }
+  const conditions = status === "all" ? [] : ["moderation_status = ?"];
+  const values = status === "all" ? [] : [status];
 
   const [items] = await pool.execute(
     `SELECT id, type, title, description, category, location, event_date, status, photo_url,
-            storage_location, contact_name, contact_email, created_at
+            public_name, public_contact, moderation_status, moderation_reason, owner_uid, created_at
      FROM items ${conditions.length ? `WHERE ${conditions.join(" AND ")}` : ""}
      ORDER BY created_at DESC LIMIT 300`,
     values,
   );
-  const ids = items.map((item) => item.id);
-  let claims = [];
-  if (ids.length) {
-    const placeholders = ids.map(() => "?").join(", ");
-    [claims] = await pool.execute(
-      `SELECT id, item_id, claimant_name, claimant_email, message, status, created_at
-       FROM claims WHERE item_id IN (${placeholders}) ORDER BY created_at DESC`,
-      ids,
-    );
-  }
-  const claimsByItem = new Map(items.map((item) => [String(item.id), []]));
-  for (const claim of claims) claimsByItem.get(String(claim.item_id))?.push(claim);
-  res.json({ items: items.map((item) => ({ ...item, claims: claimsByItem.get(String(item.id)) })) });
+  res.json({ items });
 }));
 
 router.patch("/items/:id/moderation", asyncHandler(async (req, res) => {
@@ -116,25 +84,96 @@ router.patch("/items/:id/moderation", asyncHandler(async (req, res) => {
   const moderationStatus = action === "approve" ? "published"
     : action === "reject" ? "rejected"
       : action === "hide" ? "hidden" : "removed";
-  const [result] = await pool.execute(
-    "UPDATE items SET moderation_status = ?, moderation_reason = ? WHERE id = ?",
-    [moderationStatus, reason, id],
-  );
-  if (!result.affectedRows) throw conflict("Listing not found.");
-  await pool.execute(
-    "INSERT INTO moderation_actions (actor_staff_id, actor_username, target_type, target_id, action, reason) VALUES (?, ?, 'listing', ?, ?, ?)",
-    [req.staffSession.session.userId, req.staffSession.session.username, String(id), action, reason],
-  );
+  await transaction(async (connection) => {
+    const [items] = await connection.execute(
+      "SELECT id, status, moderation_status FROM items WHERE id = ? FOR UPDATE",
+      [id],
+    );
+    const item = items[0];
+    if (!item) throw conflict("Listing not found.");
+    if (item.moderation_status === "removed" && action !== "remove") {
+      throw conflict("Removed listings cannot be restored by moderation.");
+    }
+    if (action === "reject" && item.moderation_status !== "pending_review") {
+      throw conflict("Only a new listing pending review can be rejected.");
+    }
+    if (action === "hide" && item.moderation_status !== "published") {
+      throw conflict("Only a published listing can be hidden.");
+    }
+    if (action === "approve" && !["pending_review", "rejected", "hidden"].includes(item.moderation_status)) {
+      throw conflict("This listing is not eligible for approval.");
+    }
+    if (action === "approve" && item.status !== "open") {
+      throw conflict("Resolved listings cannot be published.");
+    }
+    await connection.execute(
+      "UPDATE items SET moderation_status = ?, moderation_reason = ? WHERE id = ?",
+      [moderationStatus, reason, id],
+    );
+    await connection.execute(
+      "INSERT INTO moderation_actions (actor_staff_id, actor_username, target_type, target_id, action, reason) VALUES (?, ?, 'listing', ?, ?, ?)",
+      [req.staffSession.session.userId, req.staffSession.session.username, String(id), action, reason],
+    );
+  });
   res.json({ item: { id, moderation_status: moderationStatus, moderation_reason: reason } });
 }));
 
 router.get("/revisions", asyncHandler(async (req, res) => {
   const [revisions] = await pool.execute(
-    `SELECT r.*, i.title AS current_title
+    `SELECT r.id, r.item_id, r.title, r.description, r.category, r.location, r.event_date,
+            r.public_name, r.public_contact, r.photo_url, r.status, r.moderation_reason, r.created_at,
+            i.title AS current_title, i.type, i.owner_uid
      FROM listing_revisions r JOIN items i ON i.id = r.item_id
-     WHERE r.status = 'pending_review' ORDER BY r.created_at DESC LIMIT 300`,
+     WHERE r.status = 'pending_review'
+       AND r.id = (
+         SELECT MAX(newer.id) FROM listing_revisions newer
+         WHERE newer.item_id = r.item_id AND newer.status = 'pending_review'
+       )
+     ORDER BY r.created_at DESC LIMIT 300`,
   );
   res.json({ revisions });
+}));
+
+router.get("/listing-reports", asyncHandler(async (_req, res) => {
+  const [reports] = await pool.execute(
+    `SELECT r.id, r.item_id, r.reason, r.created_at, i.title, i.type, i.category, i.location,
+            i.description, i.photo_url, i.moderation_status
+     FROM listing_reports r JOIN items i ON i.id = r.item_id
+     WHERE r.status = 'open' ORDER BY r.created_at DESC LIMIT 200`,
+  );
+  res.json({ reports });
+}));
+
+router.patch("/listing-reports/:reportId", asyncHandler(async (req, res) => {
+  const reportId = parseId(req.params.reportId);
+  if (!reportId) throw invalid("Report ID is invalid.");
+  const action = req.body?.action;
+  if (!["reviewed", "dismissed"].includes(action)) {
+    throw invalid("Report action must be reviewed or dismissed.");
+  }
+  await transaction(async (connection) => {
+    const [reports] = await connection.execute(
+      "SELECT id, item_id, reason FROM listing_reports WHERE id = ? AND status = 'open' FOR UPDATE",
+      [reportId],
+    );
+    const report = reports[0];
+    if (!report) throw conflict("Open listing report not found.");
+    await connection.execute(
+      "UPDATE listing_reports SET status = ?, reviewed_at = CURRENT_TIMESTAMP WHERE id = ?",
+      [action, reportId],
+    );
+    await connection.execute(
+      "INSERT INTO moderation_actions (actor_staff_id, actor_username, target_type, target_id, action, reason) VALUES (?, ?, 'listing', ?, ?, ?)",
+      [
+        req.staffSession.session.userId,
+        req.staffSession.session.username,
+        String(report.item_id),
+        action === "reviewed" ? "review_listing_report" : "dismiss_listing_report",
+        report.reason,
+      ],
+    );
+  });
+  res.json({ report: { id: reportId, status: action } });
 }));
 
 router.patch("/revisions/:id/moderation", asyncHandler(async (req, res) => {
@@ -144,161 +183,102 @@ router.patch("/revisions/:id/moderation", asyncHandler(async (req, res) => {
   const reason = typeof req.body?.reason === "string" ? req.body.reason.trim().slice(0, 1000) : null;
   if (!["approve", "reject"].includes(action)) throw invalid("Revision action must be approve or reject.");
   if (action === "reject" && !reason) throw invalid("A moderation reason is required.");
-  const [revisions] = await pool.execute(
-    "SELECT * FROM listing_revisions WHERE id = ? AND status = 'pending_review'",
-    [revisionId],
-  );
-  const revision = revisions[0];
-  if (!revision) throw conflict("Pending revision not found.");
-  if (action === "approve") {
-    await pool.execute(
-      `UPDATE items SET title = ?, description = ?, category = ?, location = ?, event_date = ?,
-       public_name = ?, public_contact = ?, photo_url = ?, moderation_status = 'published', moderation_reason = NULL
-       WHERE id = ?`,
-      [revision.title, revision.description, revision.category, revision.location, revision.event_date,
-       revision.public_name, revision.public_contact, revision.photo_url, revision.item_id],
+  await transaction(async (connection) => {
+    const [revisions] = await connection.execute(
+      "SELECT * FROM listing_revisions WHERE id = ? AND status = 'pending_review' FOR UPDATE",
+      [revisionId],
     );
-  }
-  await pool.execute(
-    "UPDATE listing_revisions SET status = ?, moderation_reason = ? WHERE id = ?",
-    [action === "approve" ? "approved" : "rejected", reason, revisionId],
-  );
-  await pool.execute(
-    "INSERT INTO moderation_actions (actor_staff_id, actor_username, target_type, target_id, action, reason) VALUES (?, ?, 'listing_revision', ?, ?, ?)",
-    [req.staffSession.session.userId, req.staffSession.session.username, String(revisionId), action, reason],
-  );
+    const revision = revisions[0];
+    if (!revision) throw conflict("Pending revision not found.");
+    const [items] = await connection.execute(
+      "SELECT id, status, moderation_status, moderation_reason FROM items WHERE id = ? FOR UPDATE",
+      [revision.item_id],
+    );
+    const item = items[0];
+    if (!item || item.status === "resolved" || item.moderation_status === "removed") {
+      throw conflict("The listing is resolved or removed and cannot accept this edit.");
+    }
+    const [olderRevisions] = await connection.execute(
+      "SELECT id FROM listing_revisions WHERE item_id = ? AND id < ? AND status = 'pending_review' FOR UPDATE",
+      [revision.item_id, revisionId],
+    );
+    if (olderRevisions.length) {
+      const supersededReason = "Superseded by a newer owner edit.";
+      await connection.execute(
+        `UPDATE listing_revisions SET status = 'rejected', moderation_reason = ?
+         WHERE item_id = ? AND id < ? AND status = 'pending_review'`,
+        [supersededReason, revision.item_id, revisionId],
+      );
+      for (const older of olderRevisions) {
+        await connection.execute(
+          "INSERT INTO moderation_actions (actor_staff_id, actor_username, target_type, target_id, action, reason) VALUES (?, ?, 'listing_revision', ?, 'supersede', ?)",
+          [req.staffSession.session.userId, req.staffSession.session.username, String(older.id), supersededReason],
+        );
+      }
+    }
+    if (action === "approve") {
+      const nextModerationStatus = item.moderation_status === "hidden" ? "hidden" : "published";
+      const nextModerationReason = nextModerationStatus === "hidden" ? item.moderation_reason : null;
+      await connection.execute(
+        `UPDATE items SET title = ?, description = ?, category = ?, location = ?, event_date = ?,
+         public_name = ?, public_contact = ?, photo_url = ?, moderation_status = ?, moderation_reason = ?
+         WHERE id = ?`,
+        [revision.title, revision.description, revision.category, revision.location, revision.event_date,
+         revision.public_name, revision.public_contact, revision.photo_url, nextModerationStatus,
+         nextModerationReason, revision.item_id],
+      );
+    }
+    await connection.execute(
+      "UPDATE listing_revisions SET status = ?, moderation_reason = ? WHERE id = ?",
+      [action === "approve" ? "approved" : "rejected", reason, revisionId],
+    );
+    await connection.execute(
+      "INSERT INTO moderation_actions (actor_staff_id, actor_username, target_type, target_id, action, reason) VALUES (?, ?, 'listing_revision', ?, ?, ?)",
+      [req.staffSession.session.userId, req.staffSession.session.username, String(revisionId), action, reason],
+    );
+  });
   res.json({ revision: { id: revisionId, status: action === "approve" ? "approved" : "rejected" } });
 }));
 
-router.patch("/items/:id/receive", asyncHandler(async (req, res) => {
-  const id = parseId(req.params.id);
-  if (!id) throw invalid("Item ID is invalid.");
+router.post("/users/:uid/moderation", asyncHandler(async (req, res) => {
+  const uid = req.params.uid;
+  if (typeof uid !== "string" || !uid || uid.length > 128 || /[\u0000-\u001f\u007f/]/.test(uid)) {
+    throw invalid("User ID is invalid.");
+  }
   if (!req.body || typeof req.body !== "object" || Array.isArray(req.body)) {
     throw invalid("Request body must be a JSON object.");
   }
-  const storageLocation = requiredText(req.body.storageLocation, "Storage location", 160);
-  const [result] = await pool.execute(
-    `UPDATE items SET status = 'received_by_staff', storage_location = ?
-     WHERE id = ? AND type = 'found' AND status = 'with_finder'`,
-    [storageLocation, id],
-  );
-  if (!result.affectedRows) throw conflict("Only a found item still with its finder can be received.");
-  res.json({ item: { id, status: "received_by_staff", storage_location: storageLocation } });
-}));
-
-router.patch("/items/:id/verify", asyncHandler(async (req, res) => {
-  const id = parseId(req.params.id);
-  if (!id) throw invalid("Item ID is invalid.");
-
-  const status = await transaction(async (connection) => {
-    const [items] = await connection.execute(
-      "SELECT id, type, status FROM items WHERE id = ? FOR UPDATE",
-      [id],
-    );
-    if (!items.length || items[0].type !== "found" || items[0].status !== "received_by_staff") {
-      throw conflict("Receive the found item before verifying it.");
-    }
-    const [pending] = await connection.execute(
-      "SELECT COUNT(*) AS count FROM claims WHERE item_id = ? AND status = 'pending'",
-      [id],
-    );
-    const nextStatus = Number(pending[0].count) ? "awaiting_claim_review" : "verified";
-    await connection.execute("UPDATE items SET status = ? WHERE id = ?", [nextStatus, id]);
-    return nextStatus;
-  });
-  res.json({ item: { id, status } });
-}));
-
-router.patch("/items/:id/claims/:claimId", asyncHandler(async (req, res) => {
-  const id = parseId(req.params.id);
-  const claimId = parseId(req.params.claimId);
-  if (!id || !claimId) throw invalid("Item or claim ID is invalid.");
-  if (!req.body || typeof req.body !== "object" || Array.isArray(req.body) ||
-      !["approved", "declined"].includes(req.body.status)) {
-    throw invalid("Claim status must be approved or declined.");
+  const { action } = req.body;
+  const reason = requiredText(req.body.reason, "Reason", 1000);
+  if (!["warn", "suspend", "unsuspend"].includes(action)) {
+    throw invalid("User action must be warn, suspend, or unsuspend.");
   }
-
-  const status = req.body.status;
-  const updated = await transaction(async (connection) => {
-    const [items] = await connection.execute(
-      "SELECT id, type, status FROM items WHERE id = ? FOR UPDATE",
-      [id],
-    );
-    const item = items[0];
-    if (!item) throw conflict("Item not found.");
-    if (item.type === "lost" && item.status === "lost_reported" && status === "declined") {
-      const [legacyClaims] = await connection.execute(
-        "SELECT id, status FROM claims WHERE id = ? AND item_id = ? FOR UPDATE",
-        [claimId, id],
-      );
-      if (!legacyClaims.length || legacyClaims[0].status !== "pending") throw conflict("Pending claim not found.");
-      await connection.execute("UPDATE claims SET status = 'declined' WHERE id = ?", [claimId]);
-      return { itemStatus: item.status };
-    }
-    if (item.type !== "found" || !["verified", "awaiting_claim_review"].includes(item.status)) {
-      throw conflict("Claims can only be decided after a found item is received and verified.");
-    }
-    const [claims] = await connection.execute(
-      "SELECT id, status FROM claims WHERE id = ? AND item_id = ? FOR UPDATE",
-      [claimId, id],
-    );
-    if (!claims.length || claims[0].status !== "pending") throw conflict("Pending claim not found.");
-    await connection.execute("UPDATE claims SET status = ? WHERE id = ?", [status, claimId]);
-
-    let itemStatus = item.status;
-    if (status === "approved") {
+  await transaction(async (connection) => {
+    if (action === "warn") {
       await connection.execute(
-        "UPDATE claims SET status = 'declined' WHERE item_id = ? AND id <> ? AND status = 'pending'",
-        [id, claimId],
+        "INSERT INTO moderation_actions (actor_staff_id, actor_username, target_type, target_id, action, reason) VALUES (?, ?, 'user', ?, ?, ?)",
+        [req.staffSession.session.userId, req.staffSession.session.username, uid, action, reason],
       );
-      itemStatus = "approved_for_pickup";
-      await connection.execute("UPDATE items SET status = ? WHERE id = ?", [itemStatus, id]);
-    } else {
-      const [pending] = await connection.execute(
-        "SELECT COUNT(*) AS count FROM claims WHERE item_id = ? AND status = 'pending'",
-        [id],
-      );
-      if (!Number(pending[0].count)) {
-        itemStatus = "verified";
-        await connection.execute("UPDATE items SET status = ? WHERE id = ?", [itemStatus, id]);
-      }
+      return;
     }
-    return { itemStatus };
-  });
-  res.json({ claim: { id: claimId, status }, item: { id, status: updated.itemStatus } });
-}));
-
-router.patch("/items/:id/resolve", asyncHandler(async (req, res) => {
-  const id = parseId(req.params.id);
-  if (!id) throw invalid("Item ID is invalid.");
-  const [result] = await pool.execute(
-    `UPDATE items SET status_before_resolved = status, status = 'resolved'
-     WHERE id = ? AND type = 'found' AND status = 'approved_for_pickup'`,
-    [id],
-  );
-  if (!result.affectedRows) throw conflict("Only an approved found item can be marked resolved.");
-  res.json({ item: { id, status: "resolved" } });
-}));
-
-router.patch("/items/:id/reopen", asyncHandler(async (req, res) => {
-  const id = parseId(req.params.id);
-  if (!id) throw invalid("Item ID is invalid.");
-  const status = await transaction(async (connection) => {
-    const [items] = await connection.execute(
-      "SELECT id, type, status, status_before_resolved FROM items WHERE id = ? FOR UPDATE",
-      [id],
-    );
-    const item = items[0];
-    if (!item || item.status !== "resolved") throw conflict("Resolved item not found.");
-    const restoredStatus = item.status_before_resolved ||
-      (item.type === "found" ? "with_finder" : "lost_reported");
+    if (action === "suspend") {
+      await connection.execute(
+        `INSERT INTO user_suspensions (firebase_uid, reason, actor_staff_id, actor_username)
+         VALUES (?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE reason = VALUES(reason), actor_staff_id = VALUES(actor_staff_id),
+         actor_username = VALUES(actor_username), suspended_at = CURRENT_TIMESTAMP`,
+        [uid, reason, req.staffSession.session.userId, req.staffSession.session.username],
+      );
+    } else {
+      const [result] = await connection.execute("DELETE FROM user_suspensions WHERE firebase_uid = ?", [uid]);
+      if (!result.affectedRows) throw conflict("This account is not suspended.");
+    }
     await connection.execute(
-      "UPDATE items SET status = ?, status_before_resolved = NULL WHERE id = ?",
-      [restoredStatus, id],
+      "INSERT INTO moderation_actions (actor_staff_id, actor_username, target_type, target_id, action, reason) VALUES (?, ?, 'user', ?, ?, ?)",
+      [req.staffSession.session.userId, req.staffSession.session.username, uid, action, reason],
     );
-    return restoredStatus;
   });
-  res.json({ item: { id, status } });
+  res.json({ user: { uid, action } });
 }));
 
 module.exports = router;

@@ -5,10 +5,14 @@ const path = require("node:path");
 const multer = require("multer");
 const pool = require("../config/db");
 const { scoreMatch } = require("../lib/matching");
-const { requireFirebaseUser } = require("../lib/firebaseAuth");
+const {
+  optionalFirebaseUser,
+  requireFirebaseUser,
+  requireNotSuspendedIfPresent,
+} = require("../lib/firebaseAuth");
+const { isItemCategory } = require("../lib/itemCategories");
 
 const router = express.Router();
-const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const publicFields = "id, type, title, description, category, location, event_date, status, moderation_status, moderation_reason, photo_url, public_name, public_contact, created_at";
 const uploadsDirectory = path.join(__dirname, "..", "..", "uploads");
 const photoExtensions = {
@@ -16,6 +20,7 @@ const photoExtensions = {
   "image/png": ".png",
   "image/webp": ".webp",
 };
+const listingReportLimits = new Map();
 
 const photoUpload = multer({
   storage: multer.diskStorage({
@@ -74,6 +79,21 @@ function validDate(value) {
   return !Number.isNaN(date.valueOf()) && date.toISOString().slice(0, 10) === value;
 }
 
+function listingReportRateLimited(req, res) {
+  const now = Date.now();
+  const entry = listingReportLimits.get(req.ip);
+  if (!entry || now - entry.startedAt >= 60 * 1000) {
+    listingReportLimits.set(req.ip, { startedAt: now, count: 1 });
+    return false;
+  }
+  if (entry.count >= 10) {
+    res.status(429).json({ error: "Too many listing reports. Try again in a minute." });
+    return true;
+  }
+  entry.count += 1;
+  return false;
+}
+
 async function validPhoto(file) {
   const header = await fs.readFile(file.path);
   if (file.mimetype === "image/jpeg") {
@@ -92,8 +112,9 @@ router.get("/", asyncHandler(async (req, res) => {
   if (type && !["lost", "found"].includes(type)) throw invalid("Type must be lost or found.");
   if (q !== undefined && (typeof q !== "string" || q.length > 100)) throw invalid("Search must be at most 100 characters.");
   if (category !== undefined && (typeof category !== "string" || category.length > 60)) throw invalid("Category must be at most 60 characters.");
+  if (category && !isItemCategory(category)) throw invalid("Choose a valid item category.");
 
-  const conditions = ["moderation_status = 'published'", "status <> 'resolved'"];
+  const conditions = ["moderation_status = 'published'", "status = 'open'"];
   const values = [];
   if (type) {
     conditions.push("type = ?");
@@ -125,12 +146,12 @@ router.post("/", requireFirebaseUser, photoUpload.single("photo"), asyncHandler(
     const title = requiredText(body.title, "Title", 120);
     const description = requiredText(body.description, "Description", 2000);
     const category = requiredText(body.category, "Category", 60);
+    if (!isItemCategory(category)) throw invalid("Choose a valid item category.");
     const location = requiredText(body.location, "Location", 160);
-    const contactName = requiredText(body.contactName, "Private contact name", 100);
-    const contactEmail = requiredText(body.contactEmail, "Private contact email", 254).toLowerCase();
+    const contactName = "";
+    const contactEmail = "";
     const publicName = typeof body.publicName === "string" ? body.publicName.trim().slice(0, 100) : "";
     const publicContact = typeof body.publicContact === "string" ? body.publicContact.trim().slice(0, 254) : "";
-    if (!emailPattern.test(contactEmail)) throw invalid("Enter a valid contact email address.");
     if (!validDate(body.eventDate)) throw invalid("Enter a valid item date.");
     if (req.file && !(await validPhoto(req.file))) throw invalid("The selected file is not a valid JPG, PNG, or WebP image.");
 
@@ -143,7 +164,7 @@ router.post("/", requireFirebaseUser, photoUpload.single("photo"), asyncHandler(
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         body.type, title, description, category, location, body.eventDate, contactName, contactEmail,
-        req.firebaseUser.uid, photoUrl, tokenHash, publicName, publicContact, "pending_review", body.type === "found" ? "with_finder" : "lost_reported",
+        req.firebaseUser.uid, photoUrl, tokenHash, publicName, publicContact, "pending_review", "open",
       ],
     );
     itemCreated = true;
@@ -159,14 +180,14 @@ router.get("/:id/matches", asyncHandler(async (req, res) => {
   const id = parseId(req.params.id);
   if (!id) throw invalid("Item ID is invalid.");
   const [items] = await pool.execute(
-    `SELECT ${publicFields} FROM items WHERE id = ? AND moderation_status = 'published' AND status NOT IN ('approved_for_pickup', 'resolved')`,
+    `SELECT ${publicFields} FROM items WHERE id = ? AND moderation_status = 'published' AND status = 'open'`,
     [id],
   );
   if (!items.length) return res.status(404).json({ error: "Item not found." });
 
   const [candidates] = await pool.execute(
     `SELECT ${publicFields} FROM items
-     WHERE type <> ? AND moderation_status = 'published' AND status NOT IN ('approved_for_pickup', 'resolved') AND id <> ?
+     WHERE type <> ? AND moderation_status = 'published' AND status = 'open' AND id <> ?
      ORDER BY created_at DESC LIMIT 300`,
     [items[0].type, id],
   );
@@ -178,57 +199,23 @@ router.get("/:id/matches", asyncHandler(async (req, res) => {
   res.json({ matches });
 }));
 
-router.post("/:id/claims", asyncHandler(async (req, res) => {
+router.post("/:id/report", optionalFirebaseUser, requireNotSuspendedIfPresent, asyncHandler(async (req, res) => {
+  if (listingReportRateLimited(req, res)) return;
   const id = parseId(req.params.id);
   if (!id) throw invalid("Item ID is invalid.");
-  const body = bodyObject(req);
-  const claimantName = requiredText(body.claimantName, "Name", 100);
-  const claimantEmail = requiredText(body.claimantEmail, "Email", 254).toLowerCase();
-  const message = requiredText(body.message, "Message", 2000);
-  if (!emailPattern.test(claimantEmail)) throw invalid("Enter a valid email address.");
-
-  try {
-    const claimId = await (async () => {
-      const connection = await pool.getConnection();
-      try {
-        await connection.beginTransaction();
-        const [items] = await connection.execute(
-          "SELECT id, type, status FROM items WHERE id = ? AND moderation_status = 'published' AND status NOT IN ('approved_for_pickup', 'resolved') FOR UPDATE",
-          [id],
-        );
-        if (!items.length) {
-          const error = new Error("Open item not found.");
-          error.status = 404;
-          throw error;
-        }
-        if (items[0].type !== "found") {
-          const error = new Error("Claims are submitted on found-item reports. If you found this item, report it as found.");
-          error.status = 400;
-          throw error;
-        }
-        const [result] = await connection.execute(
-          "INSERT INTO claims (item_id, claimant_name, claimant_email, message) VALUES (?, ?, ?, ?)",
-          [id, claimantName, claimantEmail, message],
-        );
-        if (items[0].status === "verified") {
-          await connection.execute("UPDATE items SET status = 'awaiting_claim_review' WHERE id = ?", [id]);
-        }
-        await connection.commit();
-        return result.insertId;
-      } catch (error) {
-        await connection.rollback();
-        throw error;
-      } finally {
-        connection.release();
-      }
-    })();
-    res.status(201).json({ claim: { id: claimId, status: "pending" } });
-  } catch (error) {
-    if (error.code === "ER_DUP_ENTRY") {
-      return res.status(409).json({ error: "A claim from this email is already on this item." });
-    }
-    throw error;
-  }
+  const reason = requiredText(req.body?.reason, "Report reason", 1000);
+  const [items] = await pool.execute(
+    "SELECT id FROM items WHERE id = ? AND moderation_status = 'published' AND status = 'open'",
+    [id],
+  );
+  if (!items.length) return res.status(404).json({ error: "Published listing not found." });
+  const reporterKind = req.firebaseUser ? "account" : "guest";
+  const reporterKey = req.firebaseUser ? req.firebaseUser.uid : crypto.randomBytes(32).toString("base64url");
+  await pool.execute(
+    "INSERT INTO listing_reports (item_id, reporter_kind, reporter_key_hash, reason) VALUES (?, ?, ?, ?)",
+    [id, reporterKind, crypto.createHash("sha256").update(reporterKey).digest("hex"), reason],
+  );
+  res.status(201).json({ ok: true });
 }));
 
 module.exports = router;
