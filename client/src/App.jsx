@@ -76,8 +76,22 @@ function itemPhotoUrl(photoUrl) {
 }
 
 function ItemPhoto({ item }) {
+  const [expanded, setExpanded] = useState(false);
+
   if (!item.photo_url) return null;
-  return <img className="item-photo" src={itemPhotoUrl(item.photo_url)} alt={`Photo of ${item.title}`} loading="lazy" />;
+  const photoUrl = itemPhotoUrl(item.photo_url);
+
+  return (
+    <button
+      className={`item-photo-button${expanded ? " expanded" : ""}`}
+      type="button"
+      onClick={() => setExpanded((isExpanded) => !isExpanded)}
+      aria-label={`${expanded ? "Collapse" : "Expand"} photo of ${item.title}`}
+      aria-expanded={expanded}
+    >
+      <img className="item-photo" src={photoUrl} alt={`Photo of ${item.title}`} loading="lazy" />
+    </button>
+  );
 }
 
 function ItemDetails({ item }) {
@@ -326,7 +340,7 @@ function HomePage() {
             <ApiStatus />
           </div>
         ) : null}
-        <div className="home-feed-list" role="tabpanel" id="home-panel" aria-labelledby={`tab-${tab}`}>
+        <div className="home-feed-list item-grid" role="tabpanel" id="home-panel" aria-labelledby={`tab-${tab}`}>
           {shown.map((item) => <ItemCard key={item.id} item={item} />)}
         </div>
       </section>
@@ -717,10 +731,12 @@ function ItemCard({ item }) {
   return (
     <article className="item-card">
       <div className="item-card-top">
-        <span className={`item-type ${item.type}`}>{item.type}</span>
+        <div className="item-card-tags">
+          <span className={`item-type ${item.type}`}>{item.type}</span>
+          <span className={`status-badge ${item.status}`}>{itemStatusLabels[item.status] || item.status}</span>
+        </div>
         <span className="item-category">{item.category}</span>
       </div>
-      <span className={`status-badge ${item.status}`}>{itemStatusLabels[item.status] || item.status}</span>
       <ItemPhoto item={item} />
       <h2>{item.title}</h2>
       <p className="item-description">{item.description}</p>
@@ -1029,6 +1045,7 @@ function ReportPage() {
 
   function isCurrentStepValid(formElement) {
     const activeStep = formElement.querySelector(`[data-report-step="${step}"]`);
+    if (!activeStep) return false;
     const invalidField = [...activeStep.querySelectorAll("input, select, textarea")].find((field) => !field.checkValidity());
     if (invalidField) {
       invalidField.reportValidity();
@@ -1037,15 +1054,22 @@ function ReportPage() {
     return true;
   }
 
+  function advanceReport(formElement) {
+    if (isCurrentStepValid(formElement)) {
+      setStep((currentStep) => Math.min(currentStep + 1, 2));
+    }
+  }
+
   function continueReport(event) {
-    if (isCurrentStepValid(event.currentTarget.form)) setStep((currentStep) => currentStep + 1);
+    event.preventDefault();
+    advanceReport(event.currentTarget.form);
   }
 
   function submitReport(event) {
     event.preventDefault();
     if (!isCurrentStepValid(event.currentTarget)) return;
     if (step < 2) {
-      setStep((currentStep) => currentStep + 1);
+      advanceReport(event.currentTarget);
       return;
     }
     closeCamera();
