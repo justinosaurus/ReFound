@@ -134,10 +134,11 @@ h1, h2 { font-family: inherit; letter-spacing: -1px; color: var(--maroon-800); }
   border-top: 3px solid var(--gold-500);
 }
 .main-nav a {
-  min-height: 42px; display: grid; place-items: center; padding: 2px; border-radius: 10px;
+  min-height: 42px; display: grid; grid-auto-flow: row; place-items: center; gap: 2px; padding: 2px; border-radius: 10px;
   color: #f4dfe1; font-size: 11px; font-weight: 700; white-space: nowrap;
   transition: background-color .15s ease, color .15s ease, transform .15s ease;
 }
+.main-nav .ui-icon { width: 18px; height: 18px; }
 .main-nav a:hover:not(.active) { background: rgb(255 255 255 / 14%); color: #fff; transform: translateY(-2px); }
 .main-nav a.active { background: var(--gold-500); color: var(--maroon-900); }
 .chat-nav-label { display: inline-flex; align-items: center; gap: 5px; }
@@ -170,6 +171,11 @@ a:hover > .arrow, .button:hover > .arrow { transform: translateX(3px); }
 .button:hover:not(:disabled) { transform: translateY(-3px); box-shadow: 0 10px 20px rgb(74 11 18 / 26%); }
 .button:active:not(:disabled) { transform: translateY(0) scale(.97); box-shadow: none; transition-duration: .05s; }
 .button:disabled { opacity: .55; cursor: not-allowed; }
+.ui-icon { width: 20px; height: 20px; flex: 0 0 auto; }
+.icon-button { width: 46px; min-width: 46px; padding: 0; }
+.icon-action-button { width: 46px; min-width: 46px; min-height: 46px; padding: 0; }
+.icon-text-button { gap: 8px; }
+.header-search-button { width: 46px; min-width: 46px; padding: 0; }
 
 .button-dark { --sweep: var(--gold-500); background: var(--maroon-800); border-color: var(--maroon-800); color: #fff; }
 .button-dark:hover:not(:disabled) { color: var(--maroon-900); border-color: var(--gold-500); }
@@ -206,7 +212,7 @@ a:hover > .arrow, .button:hover > .arrow { transform: translateX(3px); }
   .header-auth { position: static; order: 2; margin-left: auto; }
   .header-search { order: 3; }
   .main-nav { position: static; order: 1; display: flex; gap: 4px; padding: 0; background: transparent; border: 0; }
-  .main-nav a { min-height: 42px; padding-inline: 18px; font-size: 14px; }
+  .main-nav a { min-height: 42px; grid-auto-flow: column; gap: 7px; padding-inline: 14px; font-size: 14px; }
   .site-footer { display: block; }
 }
 

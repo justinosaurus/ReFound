@@ -5,6 +5,7 @@ const path = require("node:path");
 const pool = require("../config/db");
 const { photoUpload, validPhoto } = require("../lib/photoUpload");
 const resolveItem = require("../lib/resolveItem");
+const reopenItem = require("../lib/reopenItem");
 const { loadAccountProfiles } = require("../lib/userProfiles");
 const { optionalAccountUser, requireStaff } = require("../lib/localAuth");
 
@@ -63,10 +64,10 @@ function hash(value) {
 }
 
 function guestIdentity(req, res) {
-  let token = cookieValue(req, guestCookieName);
-  if (!token || !/^[A-Za-z0-9_-]{43}$/.test(token)) {
-    token = crypto.randomBytes(32).toString("base64url");
-  }
+  const cookieToken = cookieValue(req, guestCookieName);
+  const token = typeof cookieToken === "string" && /^[A-Za-z0-9_-]{43}$/.test(cookieToken)
+    ? cookieToken
+    : crypto.randomBytes(32).toString("base64url");
   res.cookie(guestCookieName, token, {
     httpOnly: true,
     secure: process.env.NODE_ENV === "production",
@@ -176,7 +177,11 @@ router.get("/conversations", asyncHandler(async (req, res) => {
             CASE WHEN c.owner_key = ? OR c.owner_key = ?
               THEN COALESCE(interested.username, 'Guest')
               ELSE COALESCE(owner.username, i.public_name, 'Listing owner')
-            END AS participant_name
+            END AS participant_name,
+            CASE WHEN c.owner_key = ? OR c.owner_key = ?
+              THEN 'listing owner'
+              ELSE 'interested person'
+            END AS participant_role
      FROM chat_conversations c
      JOIN items i ON i.id = c.item_id
      LEFT JOIN user_accounts owner ON owner.uid = i.owner_uid
@@ -184,7 +189,7 @@ router.get("/conversations", asyncHandler(async (req, res) => {
        ON c.interested_key = CONCAT('account:', SHA2(interested.uid, 256))
      WHERE c.interested_key = ? OR c.owner_key = ? OR c.owner_key = ?
      ORDER BY c.updated_at DESC LIMIT 100`,
-    [identity.key, legacyOwnerKey, identity.key, identity.key, legacyOwnerKey],
+    [identity.key, legacyOwnerKey, identity.key, legacyOwnerKey, identity.key, identity.key, legacyOwnerKey],
   );
   await Promise.all(rows.map((conversation) => ensureParticipant(conversation.id, activeParticipant)));
   let unreadByConversation = new Map();
@@ -346,6 +351,21 @@ router.post("/conversations/:id/resolve", asyncHandler(async (req, res) => {
   const result = await transaction((connection) => resolveItem(connection, access.conversation.item_id));
   if (!result) throw conflict("Only an open published listing can be marked resolved.");
   res.json({ item: { id: access.conversation.item_id, status: "resolved" } });
+}));
+
+router.post("/conversations/:id/reopen", asyncHandler(async (req, res) => {
+  if (rateLimited(req, res)) return;
+  const id = parseId(req.params.id);
+  if (!id) throw invalid("Conversation ID is invalid.");
+  const access = await authorizeConversation(req, res, id);
+  if (access.forbidden) return res.status(404).json({ error: "Conversation not found." });
+  if (!access.management && access.conversation.owner_key !== access.identity.key) {
+    return res.status(403).json({ error: "Only the listing owner can reopen it." });
+  }
+
+  const result = await transaction((connection) => reopenItem(connection, access.conversation.item_id));
+  if (!result) throw conflict("Only a resolved published listing can be reopened.");
+  res.json({ item: { id: access.conversation.item_id, status: "open" } });
 }));
 
 router.get("/moderation/reports", requireStaff, asyncHandler(async (req, res) => {

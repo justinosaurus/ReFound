@@ -126,6 +126,8 @@ async function apiRequest(path, options = {}) {
       ...options.headers,
     },
   });
+  if (response.status === 204) return null;
+
   let payload;
   try {
     payload = await response.json();
@@ -134,6 +136,10 @@ async function apiRequest(path, options = {}) {
   }
   if (!response.ok) throw new Error(payload.error || "The request could not be completed.");
   return payload;
+}
+
+function guestChatHeaders(managementToken) {
+  return managementToken ? { "X-Management-Token": managementToken } : {};
 }
 
 function subscribeToVisibleInterval(callback, intervalMs) {
@@ -233,6 +239,30 @@ function SendIcon() {
   );
 }
 
+function UiIcon({ name }) {
+  const paths = {
+    browse: <><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></>,
+    report: <><path d="M12 5v14M5 12h14" /><circle cx="12" cy="12" r="9" /></>,
+    manage: <><path d="M7 3h10v18H7z" /><path d="M10 7h4M10 11h4M10 15h2" /></>,
+    chats: <><path d="M21 15a4 4 0 0 1-4 4H8l-5 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4Z" /><path d="M8 10h8M8 14h5" /></>,
+    edit: <><path d="M12 20h9" /><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4Z" /></>,
+    check: <path d="m5 12 4 4L19 6" />,
+    remove: <><path d="M4 7h16M9 7V4h6v3M7 7l1 14h8l1-14M10 11v6M14 11v6" /></>,
+    flag: <><path d="M5 21V4" /><path d="M5 5h11l-2 4 2 4H5" /></>,
+    block: <><circle cx="12" cy="12" r="9" /><path d="m5.6 5.6 12.8 12.8" /></>,
+    undo: <><path d="M9 7 4 12l5 5" /><path d="M4 12h9a6 6 0 0 1 6 6" /></>,
+    close: <><path d="m6 6 12 12M18 6 6 18" /></>,
+    back: <path d="m15 18-6-6 6-6" />,
+    chat: <><path d="M21 15a4 4 0 0 1-4 4H8l-5 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4Z" /><path d="M8 11h8M8 15h5" /></>,
+  };
+
+  return (
+    <svg className="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      {paths[name]}
+    </svg>
+  );
+}
+
 function ArrowIcon() {
   return <span aria-hidden="true" className="arrow">→</span>;
 }
@@ -265,7 +295,7 @@ function HeaderSearch() {
         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
         <input type="search" value={value} onChange={(event) => setValue(event.target.value)} placeholder="Search by item, place or category" maxLength="100" />
       </label>
-      <button className="button button-gold" type="submit">Search</button>
+      <button className="button button-gold icon-button header-search-button" type="submit" aria-label="Search" title="Search"><UiIcon name="browse" /></button>
     </form>
   );
 }
@@ -285,12 +315,12 @@ function Header() {
       if (refreshing) return;
       refreshing = true;
       try {
-        const result = await apiRequest("/chat/conversations");
+        const result = await apiRequest("/chat/conversations", { headers: guestChatHeaders() });
         const saved = JSON.parse(localStorage.getItem(managedItemsKey) || "{}");
         const legacyResults = await Promise.all(Object.entries(saved).map(async ([, managementToken]) => {
           try {
             const legacy = await apiRequest("/chat/conversations", {
-              headers: { "X-Management-Token": managementToken },
+              headers: guestChatHeaders(managementToken),
             });
             return legacy.conversations;
           } catch {
@@ -347,10 +377,11 @@ function Header() {
         </Link>
         <HeaderSearch />
         <nav className="main-nav" aria-label="Main navigation">
-          <NavLink to="/browse">Browse</NavLink>
-          <NavLink to="/report">Report</NavLink>
-          <NavLink to="/manage">My Reports</NavLink>
+          <NavLink to="/browse"><UiIcon name="browse" /><span>Browse</span></NavLink>
+          <NavLink to="/report"><UiIcon name="report" /><span>Report</span></NavLink>
+          <NavLink to="/manage"><UiIcon name="manage" /><span>My Reports</span></NavLink>
           <NavLink to="/chats">
+            <UiIcon name="chats" />
             <span className="chat-nav-label">Chats{unreadChatCount ? <span className="chat-unread-badge" aria-label={`${unreadChatCount} unread chat messages`}>{unreadChatCount > 99 ? "99+" : unreadChatCount}</span> : null}</span>
           </NavLink>
         </nav>
@@ -371,7 +402,7 @@ function Header() {
         >
           <div className="account-drawer-heading">
             <h2>Account</h2>
-            <button className="account-close" type="button" aria-label="Close account menu" onClick={() => setAccountOpen(false)}>×</button>
+            <button className="account-close" type="button" aria-label="Close account menu" title="Close" onClick={() => setAccountOpen(false)}><UiIcon name="close" /></button>
           </div>
           <div className="account-summary">
             <AccountIcon />
@@ -789,6 +820,7 @@ function ItemCard({ item }) {
       const result = await apiRequest("/chat/conversations", {
         method: "POST",
         body: JSON.stringify({ itemId: item.id }),
+        headers: guestChatHeaders(),
       });
       navigate(`/chats?conversation=${encodeURIComponent(result.conversationId)}`);
     } catch (requestError) {
@@ -1367,7 +1399,7 @@ function ReportPage() {
   );
 }
 
-function ManagedReport({ report }) {
+function ManagedReport({ report, onRemoved }) {
   const [item, setItem] = useState(report.item);
   const [latestRevision, setLatestRevision] = useState(report.item.latest_revision);
   const [editing, setEditing] = useState(false);
@@ -1405,17 +1437,32 @@ function ManagedReport({ report }) {
   }
 
   async function changeOwnerStatus(action) {
-    if (action === "remove" && !window.confirm("Remove this listing? It will no longer be publicly visible.")) return;
+    if (action === "remove" && !window.confirm("Permanently delete this listing? This cannot be undone.")) return;
     setError("");
     setMessage("");
     setSaving(true);
     try {
-      const { item: updated } = await apiRequest(`/manage/${item.id}/${action}`, {
-        method: "PATCH",
+      const deleting = action === "remove";
+      const result = await apiRequest(deleting ? `/manage/${item.id}` : `/manage/${item.id}/${action}`, {
+        method: deleting ? "DELETE" : "PATCH",
         headers: report.managementToken ? { "X-Management-Token": report.managementToken } : {},
       });
+      if (deleting) {
+        if (report.managementToken) {
+          const saved = JSON.parse(localStorage.getItem(managedItemsKey) || "{}");
+          delete saved[item.id];
+          localStorage.setItem(managedItemsKey, JSON.stringify(saved));
+        }
+        onRemoved(item.id);
+        return;
+      }
+      const { item: updated } = result;
       setItem((current) => ({ ...current, ...updated }));
-      setMessage(action === "resolve" ? "Your listing is marked resolved." : "Your listing has been removed.");
+      setMessage(action === "resolve"
+        ? "Your listing is marked resolved. You can reopen it later."
+        : action === "reopen"
+          ? "Your listing is open again."
+          : "Your listing has been removed.");
     } catch (requestError) {
       setError(requestError.message);
     } finally {
@@ -1432,7 +1479,7 @@ function ManagedReport({ report }) {
           <p>{item.category} · {itemStatusLabels[item.status] || item.status} · {itemStatusLabels[item.moderation_status] || item.moderation_status}</p>
         </div>
         <div className="owner-listing-actions">
-          {item.status === "open" && item.moderation_status !== "removed" ? (
+          {["open", "resolved"].includes(item.status) && item.moderation_status !== "removed" ? (
             <button className="button button-light" type="button" disabled={saving} onClick={() => { setEditing((current) => !current); setError(""); setMessage(""); }}>
               {editing ? "Cancel edit" : "Edit report"}
             </button>
@@ -1440,8 +1487,11 @@ function ManagedReport({ report }) {
           {item.status === "open" && item.moderation_status === "published" ? (
             <button className="button button-dark" type="button" disabled={saving} onClick={() => changeOwnerStatus("resolve")}>Mark resolved</button>
           ) : null}
+          {item.status === "resolved" && item.moderation_status === "published" ? (
+            <button className="button button-dark" type="button" disabled={saving} onClick={() => changeOwnerStatus("reopen")}>Reopen listing</button>
+          ) : null}
           {item.moderation_status !== "removed" ? (
-            <button className="button button-light" type="button" disabled={saving} onClick={() => changeOwnerStatus("remove")}>Remove listing</button>
+            <button className="button button-light" type="button" disabled={saving} onClick={() => changeOwnerStatus("remove")}>Delete listing</button>
           ) : null}
         </div>
       </div>
@@ -1473,6 +1523,9 @@ function ManagedReport({ report }) {
           <ErrorMessage>{error}</ErrorMessage>
           <div className="edit-report-actions">
             <button className="button button-light" type="button" onClick={() => setEditing(false)} disabled={saving}>Cancel</button>
+            {item.status === "resolved" ? (
+              <button className="button button-light" type="button" disabled={saving} onClick={() => changeOwnerStatus("reopen")}>Mark unresolved</button>
+            ) : null}
             <button className="button button-dark" type="submit" disabled={saving}>{saving ? "Submitting…" : "Submit changes"}</button>
           </div>
         </form>
@@ -1485,6 +1538,7 @@ function ManagedReport({ report }) {
 function ManagePage() {
   const { user, loading: authLoading } = useAuth();
   const [params] = useSearchParams();
+  const highlightedReportId = params.get("report");
   const [reports, setReports] = useState([]);
   const [warnings, setWarnings] = useState([]);
   const [error, setError] = useState("");
@@ -1579,7 +1633,13 @@ function ManagePage() {
         </div>
       ) : null}
       <div className="managed-list">
-        {reports.map((report) => <ManagedReport key={report.item.id} report={report} />)}
+        {reports.map((report) => (
+          <ManagedReport
+            key={report.item.id}
+            report={report}
+            onRemoved={(id) => setReports((current) => current.filter((entry) => entry.item.id !== id))}
+          />
+        ))}
       </div>
     </main>
   );
@@ -1602,6 +1662,7 @@ function ChatConversation({ conversation, onChanged }) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [reportChatOpen, setReportChatOpen] = useState(false);
   const [blockConfirmOpen, setBlockConfirmOpen] = useState(false);
+  const [resolveConfirmOpen, setResolveConfirmOpen] = useState(false);
   const [reportReason, setReportReason] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -1612,7 +1673,7 @@ function ChatConversation({ conversation, onChanged }) {
     setError("");
     try {
       const result = await apiRequest(`/chat/conversations/${conversation.id}/messages`, {
-        headers: conversation.managementToken ? { "X-Management-Token": conversation.managementToken } : {},
+        headers: guestChatHeaders(conversation.managementToken),
       });
       if (requestId !== messageLoadSequence.current) return;
       const messagesPanel = messagesEndRef.current?.parentElement;
@@ -1773,7 +1834,7 @@ function ChatConversation({ conversation, onChanged }) {
       await apiRequest(`/chat/conversations/${conversation.id}/messages`, {
         method: "POST",
         body,
-        headers: conversation.managementToken ? { "X-Management-Token": conversation.managementToken } : {},
+        headers: guestChatHeaders(conversation.managementToken),
       });
       setMessage("");
       setPhoto(null);
@@ -1799,16 +1860,19 @@ function ChatConversation({ conversation, onChanged }) {
       await apiRequest(`/chat/conversations/${conversation.id}/${action}`, {
         method: "POST",
         ...(action === "report" ? { body: JSON.stringify({ reason }) } : {}),
-        headers: conversation.managementToken ? { "X-Management-Token": conversation.managementToken } : {},
+        headers: guestChatHeaders(conversation.managementToken),
       });
       setNotice(action === "report"
         ? "Chat reported to moderators."
         : action === "resolve"
           ? "The listing is marked as resolved."
+          : action === "reopen"
+            ? "The listing is open again."
           : "This conversation was blocked.");
       setReportReason("");
       setReportChatOpen(false);
       setBlockConfirmOpen(false);
+      setResolveConfirmOpen(false);
       setSettingsOpen(false);
       await loadMessages();
       onChanged();
@@ -1835,6 +1899,30 @@ function ChatConversation({ conversation, onChanged }) {
             <h1>{conversation.title}</h1>
             <p>{conversation.public_name ? `Listed by ${conversation.public_name}` : "Listing owner"}</p>
           </div>
+          {conversation.participant_role === "listing owner" && conversation.item_status === "open" ? (
+            <button
+              className="button button-dark icon-action-button chat-quick-resolve"
+              type="button"
+              disabled={saving}
+              aria-label="Mark resolved"
+              title="Mark resolved"
+              onClick={() => { setError(""); setNotice(""); setResolveConfirmOpen(true); }}
+            >
+              <UiIcon name="check" />
+            </button>
+          ) : null}
+          {conversation.participant_role === "listing owner" && conversation.item_status === "resolved" ? (
+            <button
+              className="button button-dark icon-action-button chat-quick-resolve"
+              type="button"
+              disabled={saving}
+              aria-label="Reopen listing"
+              title="Reopen listing"
+              onClick={() => performChatAction("reopen")}
+            >
+              <UiIcon name="undo" />
+            </button>
+          ) : null}
           <button
             className="chat-details-trigger"
             type="button"
@@ -1870,7 +1958,7 @@ function ChatConversation({ conversation, onChanged }) {
               <div className="chat-photo-preview">
                 <img src={photoPreview} alt={`Preview of ${photo.name}`} />
                 <span>{photo.name}</span>
-                <button className="text-button" type="button" onClick={() => setPhoto(null)}>Remove</button>
+                <button className="text-button icon-action-button" type="button" onClick={() => setPhoto(null)} aria-label="Remove attached photo" title="Remove attached photo"><UiIcon name="remove" /></button>
               </div>
             ) : null}
             {photoError ? <ErrorMessage>{photoError}</ErrorMessage> : null}
@@ -1920,8 +2008,8 @@ function ChatConversation({ conversation, onChanged }) {
             {reportChatOpen ? (
               <section className="chat-report-sidebar-view">
                 <div className="chat-details-sidebar-header">
-                  <button className="chat-details-back" type="button" onClick={closeReportDialog}>
-                    <span aria-hidden="true">←</span> Back to details
+                  <button className="chat-details-back" type="button" onClick={closeReportDialog} aria-label="Back to details" title="Back to details">
+                    <UiIcon name="back" /> <span>Back to details</span>
                   </button>
                   <h2 id={`chat-report-title-${conversation.id}`}>Report this chat</h2>
                 </div>
@@ -1943,8 +2031,8 @@ function ChatConversation({ conversation, onChanged }) {
             ) : (
               <>
                 <div className="chat-details-sidebar-header">
-                  <button className="chat-details-back" type="button" onClick={() => setSettingsOpen(false)}>
-                    <span aria-hidden="true">←</span> Back to chat
+                  <button className="chat-details-back" type="button" onClick={() => setSettingsOpen(false)} aria-label="Back to chat" title="Back to chat">
+                    <UiIcon name="back" /> <span>Back to chat</span>
                   </button>
                   <h2 id={`chat-details-title-${conversation.id}`}>Conversation details</h2>
                 </div>
@@ -1960,21 +2048,21 @@ function ChatConversation({ conversation, onChanged }) {
                 <p className="chat-details-participant">{conversation.participant_role} · Updated {new Date(conversation.updated_at).toLocaleString()}</p>
                 <p className="chat-details-status"><b>Conversation status</b><span className={`status-badge ${conversation.status}`}>{conversation.status}</span></p>
                 <p className="chat-details-status"><b>Listing status</b><span className={`status-badge ${conversation.item_status}`}>{itemStatusLabels[conversation.item_status] || conversation.item_status}</span></p>
-                {conversation.status !== "blocked" || (conversation.participant_role === "listing owner" && conversation.item_status === "open") ? (
+                {conversation.status !== "blocked" || (conversation.participant_role === "listing owner" && ["open", "resolved"].includes(conversation.item_status)) ? (
                   <section className="chat-details-options" aria-labelledby={`chat-options-title-${conversation.id}`}>
                     <h3 id={`chat-options-title-${conversation.id}`}>Conversation options</h3>
                     <div className="chat-details-actions">
                       {conversation.status !== "blocked" ? (
                         <>
                           <button
-                            className="button button-light"
+                            className="button button-light icon-text-button"
                             type="button"
                             disabled={saving}
                             onClick={() => { setError(""); setNotice(""); setReportReason(""); setReportChatOpen(true); }}
                           >
-                            Report chat
+                            <UiIcon name="flag" /> Report chat
                           </button>
-                          <button className="button button-light" type="button" disabled={saving} onClick={() => { setError(""); setNotice(""); setBlockConfirmOpen(true); }}>Block participant</button>
+                          <button className="button button-light icon-text-button" type="button" disabled={saving} onClick={() => { setError(""); setNotice(""); setBlockConfirmOpen(true); }}><UiIcon name="block" /> Block participant</button>
                         </>
                       ) : null}
                       {blockConfirmOpen ? (
@@ -1990,10 +2078,30 @@ function ChatConversation({ conversation, onChanged }) {
                       {conversation.participant_role === "listing owner" && conversation.item_status === "open" ? (
                         <>
                           <p className="chat-resolution-note">Resolving changes this listing’s status for everyone and ends owner-side resolution actions.</p>
-                          <button className="button button-dark" type="button" disabled={saving} onClick={() => performChatAction("resolve")}>
-                            {saving ? "Marking resolved…" : "Mark item as resolved"}
+                          <button
+                            className="button button-dark"
+                            type="button"
+                            disabled={saving}
+                            onClick={() => {
+                              setError("");
+                              setNotice("");
+                              setSettingsOpen(false);
+                              setResolveConfirmOpen(true);
+                            }}
+                          >
+                            Mark item as resolved
                           </button>
                         </>
+                      ) : null}
+                      {conversation.participant_role === "listing owner" && conversation.item_status === "resolved" ? (
+                        <button
+                          className="button button-dark icon-text-button"
+                          type="button"
+                          disabled={saving}
+                          onClick={() => performChatAction("reopen")}
+                        >
+                          <UiIcon name="undo" /> Reopen listing
+                        </button>
                       ) : null}
                     </div>
                   </section>
@@ -2002,6 +2110,27 @@ function ChatConversation({ conversation, onChanged }) {
                 <SuccessMessage>{notice}</SuccessMessage>
               </>
             )}
+        </ModalDialog>
+      ) : null}
+      {resolveConfirmOpen ? (
+        <ModalDialog
+          id={`chat-resolve-${conversation.id}`}
+          ariaLabelledby={`chat-resolve-title-${conversation.id}`}
+          ariaDescribedby={`chat-resolve-description-${conversation.id}`}
+          panelClassName="chat-resolution-dialog"
+          onDismiss={() => { if (!saving) setResolveConfirmOpen(false); }}
+        >
+          <h2 id={`chat-resolve-title-${conversation.id}`}>Mark this item as resolved?</h2>
+          <p id={`chat-resolve-description-${conversation.id}`}>
+            This changes the listing status for everyone and removes it from open listings. You can reopen it later.
+          </p>
+          <ErrorMessage>{error}</ErrorMessage>
+          <div className="chat-details-actions">
+            <button className="button button-light" type="button" disabled={saving} onClick={() => setResolveConfirmOpen(false)}>Cancel</button>
+            <button className="button button-dark" type="button" disabled={saving} onClick={() => performChatAction("resolve")}>
+              {saving ? "Marking resolved…" : "Confirm resolution"}
+            </button>
+          </div>
         </ModalDialog>
       ) : null}
     </main>
@@ -2024,12 +2153,12 @@ function ChatsPage() {
       refreshing = true;
       setError("");
       try {
-        const result = await apiRequest("/chat/conversations");
+        const result = await apiRequest("/chat/conversations", { headers: guestChatHeaders() });
         const saved = JSON.parse(localStorage.getItem(managedItemsKey) || "{}");
         const legacyResults = await Promise.all(Object.entries(saved).map(async ([, managementToken]) => {
           try {
             const result = await apiRequest("/chat/conversations", {
-              headers: { "X-Management-Token": managementToken },
+              headers: guestChatHeaders(managementToken),
             });
             return {
               conversations: result.conversations.map((conversation) => ({ ...conversation, managementToken })),
@@ -2196,8 +2325,8 @@ function ListingModerationCard({ item, onChanged }) {
       {item.owner_uid ? <p className="private-contact">Account ID: <code>{item.owner_uid}</code></p> : <p className="private-contact">Legacy listing without a linked account.</p>}
       {item.moderation_reason ? <p className="form-message error-message">Previous reason: {item.moderation_reason}</p> : null}
       {item.status !== "resolved" && item.moderation_status !== "removed" ? (
-        <button className="button button-light" type="button" disabled={saving} onClick={() => { setEditing((current) => !current); setError(""); }}>
-          {editing ? "Cancel edit" : "Edit listing"}
+        <button className="button button-light icon-action-button" type="button" disabled={saving} onClick={() => { setEditing((current) => !current); setError(""); }} aria-label={editing ? "Cancel edit" : "Edit listing"} title={editing ? "Cancel edit" : "Edit listing"}>
+          <UiIcon name={editing ? "close" : "edit"} />
         </button>
       ) : null}
       {editing ? (
@@ -2229,13 +2358,15 @@ function ListingModerationCard({ item, onChanged }) {
           <div className="edit-report-actions">
             {actions.map(([action, label]) => (
               <button
-                className={action === "approve" ? "button button-dark" : "button button-light"}
+                className={`${action === "approve" ? "button button-dark" : "button button-light"} icon-action-button`}
                 key={action}
                 type="button"
                 disabled={saving}
+                aria-label={label}
+                title={label}
                 onClick={() => moderate(action)}
               >
-                {label}
+                <UiIcon name={action === "approve" ? "check" : action === "hide" ? "remove" : "block"} />
               </button>
             ))}
           </div>
@@ -2621,6 +2752,35 @@ function NotFoundPage() {
 export default function App() {
   const location = useLocation();
   const isFullScreenChat = location.pathname === "/chats" && new URLSearchParams(location.search).has("conversation");
+
+  useEffect(() => {
+    if (!isFullScreenChat) return undefined;
+
+    const viewport = window.visualViewport;
+    let frame = 0;
+    function updateChatViewport() {
+      window.cancelAnimationFrame(frame);
+      frame = window.requestAnimationFrame(() => {
+        const height = viewport?.height || window.innerHeight;
+        const top = viewport?.offsetTop || 0;
+        document.documentElement.style.setProperty("--chat-visual-height", `${height}px`);
+        document.documentElement.style.setProperty("--chat-visual-top", `${top}px`);
+      });
+    }
+
+    updateChatViewport();
+    viewport?.addEventListener("resize", updateChatViewport);
+    viewport?.addEventListener("scroll", updateChatViewport);
+    window.addEventListener("resize", updateChatViewport);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      viewport?.removeEventListener("resize", updateChatViewport);
+      viewport?.removeEventListener("scroll", updateChatViewport);
+      window.removeEventListener("resize", updateChatViewport);
+      document.documentElement.style.removeProperty("--chat-visual-height");
+      document.documentElement.style.removeProperty("--chat-visual-top");
+    };
+  }, [isFullScreenChat]);
 
   useEffect(() => {
     let viewportHeightBeforeKeyboard = window.visualViewport?.height || window.innerHeight;

@@ -4,6 +4,8 @@ const { optionalAccountUser, requireAccountUser } = require("../lib/localAuth");
 const { canManageItem } = require("../lib/managementAuthorization");
 const { isItemCategory } = require("../lib/itemCategories");
 const resolveItem = require("../lib/resolveItem");
+const reopenItem = require("../lib/reopenItem");
+const deleteItem = require("../lib/deleteItem");
 
 const router = express.Router();
 router.use(optionalAccountUser);
@@ -96,8 +98,8 @@ router.patch("/:id/edit", asyncHandler(async (req, res) => {
   if (!id) throw invalid("Item ID is invalid.");
   const item = await findManagedItem(id, req.get("x-management-token"), req);
   if (!item) return res.status(404).json({ error: "Managed item not found." });
-  if (item.status === "resolved" || item.moderation_status === "removed") {
-    return res.status(409).json({ error: "Resolved or removed listings cannot be edited." });
+  if (item.moderation_status === "removed") {
+    return res.status(409).json({ error: "Removed listings cannot be edited." });
   }
   if (!req.body || typeof req.body !== "object" || Array.isArray(req.body)) throw invalid("Request body must be a JSON object.");
   const title = requiredText(req.body.title, "Title", 120);
@@ -112,8 +114,8 @@ router.patch("/:id/edit", asyncHandler(async (req, res) => {
       "SELECT status, moderation_status FROM items WHERE id = ? FOR UPDATE",
       [id],
     );
-    if (!items.length || items[0].status === "resolved" || items[0].moderation_status === "removed") {
-      throw conflict("Resolved or removed listings cannot be edited.");
+    if (!items.length || items[0].moderation_status === "removed") {
+      throw conflict("Removed listings cannot be edited.");
     }
     const [pendingRevisions] = await connection.execute(
       "SELECT id FROM listing_revisions WHERE item_id = ? AND status = 'pending_review' LIMIT 1",
@@ -144,20 +146,24 @@ router.patch("/:id/resolve", asyncHandler(async (req, res) => {
   res.json({ item: { id, status: "resolved" } });
 }));
 
-router.patch("/:id/remove", asyncHandler(async (req, res) => {
+router.patch("/:id/reopen", asyncHandler(async (req, res) => {
   const id = parseId(req.params.id);
   if (!id) throw invalid("Item ID is invalid.");
   const item = await findManagedItem(id, req.get("x-management-token"), req);
   if (!item) return res.status(404).json({ error: "Managed item not found." });
-  await transaction(async (connection) => {
-    await connection.execute("UPDATE items SET moderation_status = 'removed' WHERE id = ?", [id]);
-    await connection.execute(
-      `UPDATE listing_revisions SET status = 'rejected', moderation_reason = 'Listing was removed by its owner.'
-       WHERE item_id = ? AND status = 'pending_review'`,
-      [id],
-    );
-  });
-  res.json({ item: { id, moderation_status: "removed" } });
+  const result = await transaction((connection) => reopenItem(connection, id));
+  if (!result) return res.status(409).json({ error: "Only a resolved published listing can be reopened." });
+  res.json({ item: { id, status: "open" } });
+}));
+
+router.delete("/:id", asyncHandler(async (req, res) => {
+  const id = parseId(req.params.id);
+  if (!id) throw invalid("Item ID is invalid.");
+  const item = await findManagedItem(id, req.get("x-management-token"), req);
+  if (!item) return res.status(404).json({ error: "Managed item not found." });
+  const deleted = await transaction((connection) => deleteItem(connection, id));
+  if (!deleted) return res.status(404).json({ error: "Managed item not found." });
+  res.status(204).end();
 }));
 
 router.get("/moderation", requireAccountUser, asyncHandler(async (req, res) => {
