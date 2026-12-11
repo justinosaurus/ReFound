@@ -70,8 +70,8 @@ export function AuthProvider({ children }) {
     return session.user;
   }
 
-  function login(email, password) {
-    return establishSession("/auth/login", { email, password });
+  function login(identifier, password) {
+    return establishSession("/auth/login", { identifier, password });
   }
 
   function register(details) {

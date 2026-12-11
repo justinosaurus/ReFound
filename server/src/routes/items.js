@@ -9,7 +9,10 @@ const { optionalAccountUser, requireAccountUser } = require("../lib/localAuth");
 const { isItemCategory } = require("../lib/itemCategories");
 
 const router = express.Router();
-const publicFields = "id, type, title, description, category, location, event_date, status, moderation_status, moderation_reason, photo_url, public_name, public_contact, created_at";
+const publicFields = `id, type, title, description, category, location, event_date, status,
+  moderation_status, moderation_reason, photo_url,
+  COALESCE((SELECT username FROM user_accounts WHERE uid = items.owner_uid), public_name) AS public_name,
+  public_contact, created_at`;
 const listingReportLimits = new Map();
 
 function asyncHandler(handler) {
@@ -106,7 +109,6 @@ router.post("/", requireAccountUser, photoUpload.single("photo"), asyncHandler(a
     const location = requiredText(body.location, "Location", 160);
     const contactName = "";
     const contactEmail = "";
-    const publicName = typeof body.publicName === "string" ? body.publicName.trim().slice(0, 100) : "";
     const publicContact = typeof body.publicContact === "string" ? body.publicContact.trim().slice(0, 254) : "";
     if (!validDate(body.eventDate)) throw invalid("Enter a valid item date.");
     if (req.file && !(await validPhoto(req.file))) throw invalid("The selected file is not a valid JPG, PNG, or WebP image.");
@@ -120,7 +122,7 @@ router.post("/", requireAccountUser, photoUpload.single("photo"), asyncHandler(a
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         body.type, title, description, category, location, body.eventDate, contactName, contactEmail,
-        req.accountUser.uid, photoUrl, tokenHash, publicName, publicContact, "pending_review", "open",
+        req.accountUser.uid, photoUrl, tokenHash, req.accountUser.username, publicContact, "pending_review", "open",
       ],
     );
     itemCreated = true;

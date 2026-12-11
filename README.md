@@ -25,7 +25,7 @@ ReFound is a mobile-first lost-and-found app built with React, Express, and MySQ
 ## Setup
 
 1. Copy `server/.env.example` to `server/.env` and configure the MySQL connection.
-2. Set `STAFF_USERNAME` and a unique `STAFF_PASSWORD` (at least 12 characters) in `server/.env` for the initial staff account. The server stores a scrypt password hash. The account is created only if that username does not already exist.
+2. Set `STAFF_USERNAME` and a unique `STAFF_PASSWORD` (at least 12 characters) in `server/.env` for the initial staff account. The server stores it in the unified user account table with the `staff` role. The account is created only if that username does not already exist.
 3. Copy `client/.env.example` to `client/.env`. Set `VITE_API_URL` only when the API is not at `http://localhost:5000/api`.
 4. Create the database once. Replace `refound` and `root` if your server environment uses different values:
 
@@ -63,19 +63,21 @@ For an offline presentation, install dependencies and prepare the local MySQL da
 
 - Create lost or found listings with an optional JPG, PNG, or WebP photo (up to 5 MB), uploaded or captured with the device camera.
 - Browse and search published listings by type and keywords.
-- Create an account with email and password. Accounts and scrypt password hashes are stored in the local MySQL database; no external authentication or email service is used.
+- Create an account with a unique username, email, and password. Accounts and scrypt password hashes are stored in the local MySQL database; no external authentication or email service is used.
 - During registration, provide a first and last name. These details are private to staff and appear with the account email in moderation queues.
 - Password recovery is unavailable offline; the forgot-password control is visible but disabled.
-- View the active account email and sign out from the account menu.
+- Sign in with either a username or email. Staff accounts use the same sign-in and session as regular accounts, with a role flag controlling moderation access.
+- View the active account username and sign out from the account menu.
 - Manage account-owned listings from any device while signed in. Owners can edit, resolve, or remove their own listings; edits stay private until moderator approval.
 - View up to five possible opposite-type matches based on category, location, and description.
 - New listings remain private until a moderator approves them. Rejected, hidden, and removed listings are not publicly visible.
-- Listing owners may add an optional public display name or public contact method. Account emails remain private.
+- Listing owners are identified by their username and may add an optional public contact method. Account emails remain private.
 - Item-specific private chat is available to signed-in users and guests. Guest access persists in this browser through an HttpOnly cookie; clearing browser data or changing devices may remove access. The Chats page lists conversations for return visits.
+- Unread chat messages appear as a badge in the Chats navigation and trigger a short in-app notification. Opening a conversation marks its messages as read.
 - Visitors can report listings or chats. Moderators can approve or hide listings, approve owner-submitted edits, and review or dismiss reports. Account suspension and deletion controls are not available.
 - Staff do not receive, store, verify, hand off, resolve, or reopen items and do not review claims. Item owners and interested people coordinate through chat.
 
-Account and staff login sessions expire after eight hours and are cleared when the API restarts. The app does not send email notifications or password reset links.
+Account sessions expire after eight hours and are cleared when the API restarts. The app does not send email notifications or password reset links.
 
 ## API
 

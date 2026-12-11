@@ -121,6 +121,12 @@ h1, h2 { font-family: inherit; letter-spacing: -1px; color: var(--maroon-800); }
 }
 .main-nav a:hover:not(.active) { background: rgb(255 255 255 / 14%); color: #fff; transform: translateY(-2px); }
 .main-nav a.active { background: var(--gold-500); color: var(--maroon-900); }
+.chat-nav-label { display: inline-flex; align-items: center; gap: 5px; }
+.chat-unread-badge {
+  min-width: 18px; height: 18px; display: inline-grid; place-items: center; padding: 0 5px;
+  border-radius: 999px; background: #fff; color: var(--maroon-900); font-size: 10px; line-height: 1;
+}
+.main-nav a.active .chat-unread-badge { background: var(--maroon-900); color: var(--gold-400); }
 .nav-cta { display: none; }
 
 .arrow { margin-left: 8px; font-size: 18px; line-height: 1; transition: transform .15s ease; }

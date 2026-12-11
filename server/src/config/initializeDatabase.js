@@ -29,11 +29,83 @@ async function initializeDatabase() {
 
   await pool.query("DROP TABLE IF EXISTS user_suspensions");
 
+  const [accountColumns] = await pool.execute(
+    "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'user_accounts'",
+  );
+  const accountColumnNames = new Set(accountColumns.map((column) => column.COLUMN_NAME));
+  if (!accountColumnNames.has("username")) {
+    await pool.query("ALTER TABLE user_accounts ADD COLUMN username VARCHAR(30) NULL AFTER uid");
+  }
+  if (!accountColumnNames.has("role")) {
+    await pool.query("ALTER TABLE user_accounts ADD COLUMN role ENUM('user', 'staff') NOT NULL DEFAULT 'user' AFTER password_hash");
+  }
+  if (accountColumnNames.has("email")) {
+    const [emailColumn] = await pool.execute(
+      "SELECT IS_NULLABLE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'user_accounts' AND COLUMN_NAME = 'email'",
+    );
+    if (emailColumn[0]?.IS_NULLABLE === "NO") {
+      await pool.query("ALTER TABLE user_accounts MODIFY email VARCHAR(254) NULL");
+    }
+  }
+
+  const [staffTable] = await pool.execute(
+    "SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'staff_users'",
+  );
+  if (staffTable.length) {
+    await pool.query(
+      `INSERT INTO user_accounts (uid, username, email, password_hash, role)
+       SELECT UUID(), username, NULL, password_hash, 'staff' FROM staff_users s
+       WHERE NOT EXISTS (
+         SELECT 1 FROM user_accounts u WHERE u.username = s.username
+       )`,
+    );
+    await pool.query(
+      `UPDATE user_accounts u JOIN staff_users s ON u.username = s.username SET u.role = 'staff'`,
+    );
+    await pool.query("DROP TABLE staff_users");
+  }
+
+  const [accountsWithoutUsernames] = await pool.execute(
+    "SELECT uid FROM user_accounts WHERE username IS NULL OR username = ''",
+  );
+  for (const account of accountsWithoutUsernames) {
+    await pool.query(
+      "UPDATE user_accounts SET username = ? WHERE uid = ?",
+      [`user-${account.uid.slice(-12).toLowerCase()}`, account.uid],
+    );
+  }
+  await pool.query("ALTER TABLE user_accounts MODIFY username VARCHAR(30) NOT NULL");
+  const [usernameIndex] = await pool.execute(
+    "SELECT 1 FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'user_accounts' AND INDEX_NAME = 'uq_user_accounts_username'",
+  );
+  if (!usernameIndex.length) {
+    await pool.query("ALTER TABLE user_accounts ADD UNIQUE KEY uq_user_accounts_username (username)");
+  }
+
+  const [moderationActionColumns] = await pool.execute(
+    "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'moderation_actions'",
+  );
+  if (moderationActionColumns.some((column) => column.COLUMN_NAME === "actor_staff_id")) {
+    await pool.query("ALTER TABLE moderation_actions DROP COLUMN actor_staff_id");
+  }
+  if (!moderationActionColumns.some((column) => column.COLUMN_NAME === "actor_user_uid")) {
+    await pool.query(
+      "ALTER TABLE moderation_actions ADD COLUMN actor_user_uid VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NULL AFTER id",
+    );
+  }
+
   const [chatMessageColumns] = await pool.execute(
     "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'chat_messages'",
   );
   if (!chatMessageColumns.some((column) => column.COLUMN_NAME === "photo_url")) {
     await pool.query("ALTER TABLE chat_messages ADD COLUMN photo_url VARCHAR(255) NULL AFTER message");
+  }
+
+  const [chatParticipantColumns] = await pool.execute(
+    "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'chat_participants'",
+  );
+  if (!chatParticipantColumns.some((column) => column.COLUMN_NAME === "last_read_at")) {
+    await pool.query("ALTER TABLE chat_participants ADD COLUMN last_read_at TIMESTAMP NULL AFTER display_name");
   }
 
   const [itemColumns] = await pool.execute(
@@ -113,13 +185,22 @@ async function createInitialStaffUser() {
   const crypto = require("node:crypto");
   const { promisify } = require("node:util");
   const scrypt = promisify(crypto.scrypt);
-  const [existingUsers] = await pool.execute("SELECT id FROM staff_users WHERE username = ?", [username]);
-  if (existingUsers.length) return;
+  const [existingUsers] = await pool.execute(
+    "SELECT uid FROM user_accounts WHERE username = ?",
+    [username],
+  );
+  if (existingUsers.length) {
+    await pool.execute("UPDATE user_accounts SET role = 'staff' WHERE username = ?", [username]);
+    return;
+  }
 
   const salt = crypto.randomBytes(16).toString("hex");
   const derivedKey = await scrypt(password, salt, 64);
   const passwordHash = `scrypt$${salt}$${derivedKey.toString("hex")}`;
-  await pool.execute("INSERT INTO staff_users (username, password_hash) VALUES (?, ?)", [username, passwordHash]);
+  await pool.execute(
+    "INSERT INTO user_accounts (uid, username, email, password_hash, role) VALUES (?, ?, NULL, ?, 'staff')",
+    [crypto.randomUUID(), username, passwordHash],
+  );
 }
 
 module.exports = initializeDatabase;
