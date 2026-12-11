@@ -6,7 +6,6 @@ import "./features.css";
 
 const apiUrl = (import.meta.env.VITE_API_URL || "/api").replace(/\/$/, "");
 const managedItemsKey = "refound-managed-items";
-const staffTokenKey = "refound-staff-token";
 const categories = ["Wallets", "Bags", "Clothing", "Electronics", "Keys", "ID & Cards", "Books & Stationery", "Personal Items", "Other"];
 const maxPhotoSize = 5 * 1024 * 1024;
 const photoTypes = ["image/jpeg", "image/png", "image/webp"];
@@ -179,9 +178,62 @@ function HeaderSearch() {
 }
 
 function Header() {
-  const { user } = useAuth();
+  const { user, signOut } = useAuth();
   const [authError, setAuthError] = useState("");
   const [accountOpen, setAccountOpen] = useState(false);
+  const [unreadChatCount, setUnreadChatCount] = useState(0);
+  const [chatNotification, setChatNotification] = useState("");
+  const previousUnreadChatCount = useRef(null);
+
+  useEffect(() => {
+    let active = true;
+    let refreshing = false;
+    async function loadChatNotifications() {
+      if (refreshing) return;
+      refreshing = true;
+      try {
+        const result = await apiRequest("/chat/conversations");
+        const saved = JSON.parse(localStorage.getItem(managedItemsKey) || "{}");
+        const legacyResults = await Promise.all(Object.entries(saved).map(async ([, managementToken]) => {
+          try {
+            const legacy = await apiRequest("/chat/conversations", {
+              headers: { "X-Management-Token": managementToken },
+            });
+            return legacy.conversations;
+          } catch {
+            return [];
+          }
+        }));
+        const conversations = [...result.conversations, ...legacyResults.flat()];
+        const unreadCount = conversations.reduce((total, conversation) => total + Number(conversation.unread_count || 0), 0);
+        if (!active) return;
+        if (previousUnreadChatCount.current !== null && unreadCount > previousUnreadChatCount.current) {
+          const addedCount = unreadCount - previousUnreadChatCount.current;
+          setChatNotification(`${addedCount} new chat ${addedCount === 1 ? "message" : "messages"} received.`);
+        } else if (previousUnreadChatCount.current === null && unreadCount > 0) {
+          setChatNotification(`You have ${unreadCount} unread chat ${unreadCount === 1 ? "message" : "messages"}.`);
+        }
+        previousUnreadChatCount.current = unreadCount;
+        setUnreadChatCount(unreadCount);
+      } catch {
+        // The chats page surfaces API errors; notification polling retries on the next interval.
+      } finally {
+        refreshing = false;
+      }
+    }
+    loadChatNotifications();
+    const stopRefreshing = subscribeToVisibleInterval(loadChatNotifications, 10000);
+    return () => {
+      active = false;
+      stopRefreshing();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!chatNotification) return undefined;
+    const timer = window.setTimeout(() => setChatNotification(""), 5000);
+    return () => window.clearTimeout(timer);
+  }, [chatNotification]);
 
   useEffect(() => {
     if (!accountOpen) return undefined;
@@ -214,7 +266,9 @@ function Header() {
           <NavLink to="/browse">Browse</NavLink>
           <NavLink to="/report">Report</NavLink>
           <NavLink to="/manage">My Reports</NavLink>
-          <NavLink to="/chats">Chats</NavLink>
+          <NavLink to="/chats">
+            <span className="chat-nav-label">Chats{unreadChatCount ? <span className="chat-unread-badge" aria-label={`${unreadChatCount} unread chat messages`}>{unreadChatCount > 99 ? "99+" : unreadChatCount}</span> : null}</span>
+          </NavLink>
         </nav>
         <div className="header-auth">
           {user
@@ -234,15 +288,23 @@ function Header() {
             <div className="account-summary">
               <AccountIcon />
               <div>
-                <b>{user.email}</b>
-                <span>Local account</span>
+                <b>{user.username}</b>
+                <span>{user.email || "Staff account"}</span>
               </div>
             </div>
+            {user.role === "staff" ? <Link className="button button-light account-sign-out" to="/staff">Moderation dashboard</Link> : null}
             <button className="button button-dark account-sign-out" type="button" onClick={handleSignOut}>Sign out</button>
           </aside>
         </>
       ) : null}
       {authError ? <p className="form-message error-message page-width" role="alert">{authError}</p> : null}
+      {chatNotification ? (
+        <div className="success-toast chat-notification-toast" role="status" aria-live="polite">
+          <span className="success-toast-icon" aria-hidden="true">💬</span>
+          <span>{chatNotification}</span>
+          <button className="success-toast-close" type="button" aria-label="Dismiss chat notification" onClick={() => setChatNotification("")}>×</button>
+        </div>
+      ) : null}
     </header>
   );
 }
@@ -396,13 +458,15 @@ function SignInPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [guestConfirmationOpen, setGuestConfirmationOpen] = useState(false);
+  const [identifier, setIdentifier] = useState("");
+  const [username, setUsername] = useState("");
   const [email, setEmail] = useState("");
   const [firstName, setFirstName] = useState("");
   const [lastName, setLastName] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [error, setError] = useState("");
-  const destination = "/browse";
+  const destination = user?.role === "staff" ? "/staff" : "/browse";
 
   useEffect(() => {
     if (!loading && user) navigate(destination, { replace: true });
@@ -421,21 +485,23 @@ function SignInPage() {
     event.preventDefault();
     setError("");
     try {
+      let authenticatedUser;
       if (creatingAccount) {
         if (password !== confirmPassword) {
           setError("Passwords do not match.");
           return;
         }
-        await register({
+        authenticatedUser = await register({
+          username: username.trim(),
           email: email.trim(),
           password,
           firstName: firstName.trim(),
           lastName: lastName.trim(),
         });
       } else {
-        await login(email.trim(), password);
+        authenticatedUser = await login(identifier.trim(), password);
       }
-      navigate(destination, { replace: true });
+      navigate(authenticatedUser.role === "staff" ? "/staff" : "/browse", { replace: true });
     } catch (authError) {
       setError(authError.message || "Authentication failed. Please try again.");
     }
@@ -449,9 +515,30 @@ function SignInPage() {
       <section className="feature-form auth-form">
         <ErrorMessage>{stateError || error}</ErrorMessage>
         <form onSubmit={submitPassword}>
-          <label>Email address
-            <input type="email" autoComplete="email" placeholder="example@email.com" required maxLength="254" value={email} onChange={(event) => setEmail(event.target.value)} />
-          </label>
+          {creatingAccount ? (
+            <>
+              <label>Username
+                <input
+                  autoComplete="username"
+                  placeholder="Choose a username"
+                  required
+                  minLength="3"
+                  maxLength="30"
+                  pattern="[A-Za-z0-9_.-]+"
+                  title="Use 3 to 30 letters, numbers, dots, underscores, or hyphens."
+                  value={username}
+                  onChange={(event) => setUsername(event.target.value)}
+                />
+              </label>
+              <label>Email address
+                <input type="email" autoComplete="email" placeholder="example@email.com" required maxLength="254" value={email} onChange={(event) => setEmail(event.target.value)} />
+              </label>
+            </>
+          ) : (
+            <label>Username or email address
+              <input autoComplete="username" placeholder="Username or email address" required maxLength="254" value={identifier} onChange={(event) => setIdentifier(event.target.value)} />
+            </label>
+          )}
           {creatingAccount ? (
             <>
               <RegistrationProfileFields
@@ -629,7 +716,7 @@ function ItemCard({ item }) {
       <ItemDetails item={item} />
       {item.public_name || item.public_contact ? (
         <p className="public-contact-note">
-          <b>Public contact:</b> {item.public_name ? `${item.public_name} · ` : ""}{item.public_contact || "Nickname only"}
+          <b>Public identity:</b> {item.public_name}{item.public_contact ? ` · ${item.public_contact}` : ""}
         </p>
       ) : null}
       {item.public_name || item.public_contact ? <small>Visible to anyone who can view this listing.</small> : null}
@@ -1045,7 +1132,7 @@ function ReportPage() {
             <span className="photo-upload-help" id="photo-upload-help">A clear photo helps others recognize the item. JPG, PNG, or WebP · up to 5 MB.</span>
             <label className="photo-file-choice">
               Choose a photo
-              <input ref={photoInput} name="photo" type="file" accept="image/jpeg,image/png,image/webp" capture="environment" aria-labelledby="photo-upload-label" aria-describedby={`photo-upload-help${photoError ? " photo-error" : ""}`} aria-invalid={Boolean(photoError)} onChange={choosePhoto} />
+              <input ref={photoInput} name="photo" type="file" accept="image/jpeg,image/png,image/webp" aria-labelledby="photo-upload-label" aria-describedby={`photo-upload-help${photoError ? " photo-error" : ""}`} aria-invalid={Boolean(photoError)} onChange={choosePhoto} />
             </label>
             <button className="button button-light photo-camera-button" type="button" onClick={openCamera}>Take a photo with camera</button>
             {cameraOpen ? (
@@ -1071,10 +1158,9 @@ function ReportPage() {
         </section>
         <section className="report-step form-grid" data-report-step="2" hidden={step !== 2} aria-labelledby="report-step-public">
           <h2 className="form-wide report-step-title" id="report-step-public">Choose what others can see</h2>
-          <p className="form-wide report-step-description">These are optional. If left blank, visitors can use private item chat instead.</p>
-          <label className="form-wide">Public display name <span className="optional-label">(optional)</span><input name="publicName" maxLength="100" placeholder="A nickname; do not use sensitive details" /></label>
+          <p className="form-wide report-step-description">Your username is shown publicly. You can optionally add another public contact method.</p>
           <label className="form-wide">Public contact method <span className="optional-label">(optional)</span><input name="publicContact" maxLength="254" placeholder="For example, a public username or campus contact" /></label>
-          <p className="privacy-note form-wide">Your public display name and contact method will be visible to anyone who can view this listing.</p>
+          <p className="privacy-note form-wide">Your username and optional public contact method will be visible to anyone who can view this listing.</p>
         </section>
         <div className="report-step-actions">
           {step > 0 ? <button className="button button-light" type="button" onClick={() => setStep((currentStep) => currentStep - 1)}>Back</button> : <span />}
@@ -1131,7 +1217,6 @@ function ManagedReport({ report }) {
           category: form.get("category"),
           location: form.get("location"),
           eventDate: form.get("eventDate"),
-          publicName: form.get("publicName"),
           publicContact: form.get("publicContact"),
         }),
         headers: report.managementToken ? { "X-Management-Token": report.managementToken } : {},
@@ -1210,7 +1295,6 @@ function ManagedReport({ report }) {
           </label>
           <label>Location<input name="location" required maxLength="160" defaultValue={item.location} /></label>
           <label>Date<input name="eventDate" type="date" required defaultValue={String(item.event_date).slice(0, 10)} /></label>
-          <label>Public display name<input name="publicName" maxLength="100" defaultValue={item.public_name || ""} /></label>
           <label>Public contact method<input name="publicContact" maxLength="254" defaultValue={item.public_contact || ""} /></label>
           <p className="edit-report-note">Photos and private contact details can’t be changed here. Edits are reviewed before appearing on the listing.</p>
           <ErrorMessage>{error}</ErrorMessage>
@@ -1591,7 +1675,7 @@ function ChatConversation({ conversation, onChanged }) {
           <ChatThumbnail item={conversation} className="chat-thread-thumbnail" />
           <div className="chat-thread-heading">
             <h1>{conversation.title}</h1>
-            <p>{conversation.public_name ? `Reported by ${conversation.public_name}` : "Reporter nickname not provided"}</p>
+            <p>{conversation.public_name ? `Listed by ${conversation.public_name}` : "Listing owner"}</p>
           </div>
           <button
             className="chat-details-trigger"
@@ -1608,7 +1692,7 @@ function ChatConversation({ conversation, onChanged }) {
           {!messages.length ? <p className="chat-empty">No messages yet. Send a message to start the conversation.</p> : null}
           {messages.map((entry) => (
             <p className={`chat-message ${entry.is_own ? "chat-message-own" : "chat-message-other"}`} key={entry.id}>
-              <b>{entry.is_own ? "You" : entry.sender_kind === "management" ? "Listing owner" : entry.sender_kind === "guest" ? "Guest" : "Account"}</b>
+              <b>{entry.is_own ? "You" : entry.sender_kind === "management" ? "Listing owner" : entry.sender_kind === "guest" ? "Guest" : entry.sender_username || "Account"}</b>
               {entry.message ? <span>{entry.message}</span> : null}
               {entry.photo_url ? <img src={itemPhotoUrl(entry.photo_url)} alt="Photo shared in chat" loading="lazy" onLoad={scrollToLatestMessage} /> : null}
               <small>{new Date(entry.created_at).toLocaleString()}</small>
@@ -1827,28 +1911,22 @@ function ChatsPage() {
       {!loading && !conversations.length ? <div className="empty-state"><b>No conversations yet.</b><Link className="text-link" to="/browse">Browse listings <ArrowIcon /></Link></div> : null}
       <div className="chat-inbox-list">
         {conversations.map((conversation) => (
-          <Link className="chat-inbox-item" key={conversation.id} to={`/chats?conversation=${encodeURIComponent(conversation.id)}`}>
+          <Link className={`chat-inbox-item${conversation.unread_count ? " chat-inbox-item-unread" : ""}`} key={conversation.id} to={`/chats?conversation=${encodeURIComponent(conversation.id)}`}>
             <ChatThumbnail item={conversation} className="chat-inbox-thumbnail" />
             <span className="chat-inbox-content">
               <span className="chat-inbox-item-heading">
                 <b>{conversation.title}</b>
-                <span className={`status-badge ${conversation.status}`}>{conversation.status}</span>
+                <span className={`item-type ${conversation.type}`}>{conversation.type}</span>
               </span>
-              <span className="chat-inbox-reporter">{conversation.public_name ? `Reported by ${conversation.public_name}` : "Reporter nickname not provided"}</span>
-              <span className="chat-inbox-meta">{conversation.participant_role} · {conversation.location} · {new Date(conversation.updated_at).toLocaleString()}</span>
+              <span className="chat-inbox-participant">{conversation.participant_name}</span>
+              <span className="chat-inbox-meta">Last activity {new Date(conversation.updated_at).toLocaleString()}</span>
+              {conversation.unread_count ? <span className="chat-unread-label">{conversation.unread_count} unread {conversation.unread_count === 1 ? "message" : "messages"}</span> : null}
             </span>
           </Link>
         ))}
       </div>
     </main>
   );
-}
-
-function staffRequest(path, token, options = {}) {
-  return apiRequest(path, {
-    ...options,
-    headers: { ...options.headers, Authorization: `Bearer ${token}` },
-  });
 }
 
 function EyeIcon({ off }) {
@@ -1861,66 +1939,13 @@ function EyeIcon({ off }) {
   );
 }
 
-function StaffLoginPage() {
-  const navigate = useNavigate();
-  const [showPassword, setShowPassword] = useState(false);
-  const [error, setError] = useState("");
-  const [saving, setSaving] = useState(false);
-
-  async function submitLogin(event) {
-    event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    setError("");
-    setSaving(true);
-    try {
-      const { token } = await apiRequest("/staff/auth/login", {
-        method: "POST",
-        body: JSON.stringify({ username: form.get("username"), password: form.get("password") }),
-      });
-      sessionStorage.setItem(staffTokenKey, token);
-      navigate("/staff", { replace: true });
-    } catch (requestError) {
-      setError(requestError.message);
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  return (
-    <main className="feature-page page-width">
-      <PageIntro label="Moderation" description="Sign in to review listings, reported chats, and account conduct.">
-        Staff Login
-      </PageIntro>
-      <form className="feature-form staff-login-form" onSubmit={submitLogin}>
-        <label>Username or Email<input name="username" required autoComplete="username" maxLength="254" /></label>
-        <label>Password
-          <span className="password-field">
-            <input name="password" type={showPassword ? "text" : "password"} required autoComplete="current-password" maxLength="256" />
-            <button
-              className="password-toggle"
-              type="button"
-              onClick={() => setShowPassword((visible) => !visible)}
-              aria-label={showPassword ? "Hide password" : "Show password"}
-              aria-pressed={showPassword}
-              title={showPassword ? "Hide password" : "Show password"}
-            >
-              <EyeIcon off={showPassword} />
-            </button>
-          </span>
-        </label>
-        <ErrorMessage>{error}</ErrorMessage>
-        <button className="button button-dark" type="submit" disabled={saving}>{saving ? "Signing in…" : "Sign in"}</button>
-      </form>
-    </main>
-  );
-}
-
-function ListingModerationCard({ item, token, onChanged }) {
+function ListingModerationCard({ item, onChanged }) {
   const [reason, setReason] = useState("");
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
+  const [editing, setEditing] = useState(false);
   const actions = item.moderation_status === "pending_review"
-    ? [["approve", "Approve"]]
+    ? [["approve", "Approve"], ["reject", "Disapprove"]]
     : item.moderation_status === "published"
       ? [["hide", "Hide"]]
       : item.moderation_status === "rejected" || item.moderation_status === "hidden"
@@ -1935,11 +1960,37 @@ function ListingModerationCard({ item, token, onChanged }) {
     setSaving(true);
     setError("");
     try {
-      await staffRequest(`/staff/items/${item.id}/moderation`, token, {
+      await apiRequest(`/staff/items/${item.id}/moderation`, {
         method: "PATCH",
         body: JSON.stringify({ action, reason }),
       });
       setReason("");
+      onChanged();
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function submitEdit(event) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    setSaving(true);
+    setError("");
+    try {
+      await apiRequest(`/staff/items/${item.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          title: form.get("title"),
+          description: form.get("description"),
+          category: form.get("category"),
+          location: form.get("location"),
+          eventDate: form.get("eventDate"),
+          publicContact: form.get("publicContact"),
+        }),
+      });
+      setEditing(false);
       onChanged();
     } catch (requestError) {
       setError(requestError.message);
@@ -1964,10 +2015,34 @@ function ListingModerationCard({ item, token, onChanged }) {
       <ModerationAccountDetails profile={item.ownerProfile} label="Listing owner" />
       {item.owner_uid ? <p className="private-contact">Account ID: <code>{item.owner_uid}</code></p> : <p className="private-contact">Legacy listing without a linked account.</p>}
       {item.moderation_reason ? <p className="form-message error-message">Previous reason: {item.moderation_reason}</p> : null}
+      {item.status !== "resolved" && item.moderation_status !== "removed" ? (
+        <button className="button button-light" type="button" disabled={saving} onClick={() => { setEditing((current) => !current); setError(""); }}>
+          {editing ? "Cancel edit" : "Edit listing"}
+        </button>
+      ) : null}
+      {editing ? (
+        <form className="feature-form edit-report-form" onSubmit={submitEdit}>
+          <label>Item name<input name="title" required maxLength="120" defaultValue={item.title} /></label>
+          <label>Description<textarea name="description" rows="4" required maxLength="2000" defaultValue={item.description} /></label>
+          <label>Category
+            <select name="category" required defaultValue={item.category}>
+              {categories.map((category) => <option key={category}>{category}</option>)}
+            </select>
+          </label>
+          <label>Location<input name="location" required maxLength="160" defaultValue={item.location} /></label>
+          <label>Date<input name="eventDate" type="date" required defaultValue={String(item.event_date).slice(0, 10)} /></label>
+          <label>Public contact method<input name="publicContact" maxLength="254" defaultValue={item.public_contact || ""} /></label>
+          <p className="edit-report-note">This updates the listing immediately and replaces any pending owner edit.</p>
+          <div className="edit-report-actions">
+            <button className="button button-light" type="button" disabled={saving} onClick={() => setEditing(false)}>Cancel</button>
+            <button className="button button-dark" type="submit" disabled={saving}>{saving ? "Saving…" : "Save listing"}</button>
+          </div>
+        </form>
+      ) : null}
       {actions.length ? (
         <div className="moderation-actions">
           {actions.some(([action]) => action !== "approve") ? (
-            <label>Reason for hiding
+            <label>Reason for this action
               <textarea value={reason} onChange={(event) => setReason(event.target.value)} maxLength="1000" rows="2" />
             </label>
           ) : null}
@@ -1991,7 +2066,7 @@ function ListingModerationCard({ item, token, onChanged }) {
   );
 }
 
-function RevisionModerationCard({ revision, token, onChanged }) {
+function RevisionModerationCard({ revision, onChanged }) {
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
 
@@ -1999,7 +2074,7 @@ function RevisionModerationCard({ revision, token, onChanged }) {
     setSaving(true);
     setError("");
     try {
-      await staffRequest(`/staff/revisions/${revision.id}/moderation`, token, {
+      await apiRequest(`/staff/revisions/${revision.id}/moderation`, {
         method: "PATCH",
         body: JSON.stringify({ action }),
       });
@@ -2032,7 +2107,7 @@ function RevisionModerationCard({ revision, token, onChanged }) {
   );
 }
 
-function ChatReportCard({ report, token, onChanged }) {
+function ChatReportCard({ report, onChanged }) {
   const [messages, setMessages] = useState(null);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
@@ -2040,7 +2115,7 @@ function ChatReportCard({ report, token, onChanged }) {
   async function viewConversation() {
     setError("");
     try {
-      const result = await staffRequest(`/chat/moderation/conversations/${report.conversation_id}`, token);
+      const result = await apiRequest(`/chat/moderation/conversations/${report.conversation_id}`);
       setMessages(result.messages);
     } catch (requestError) {
       setError(requestError.message);
@@ -2051,7 +2126,7 @@ function ChatReportCard({ report, token, onChanged }) {
     setSaving(true);
     setError("");
     try {
-      await staffRequest(`/chat/moderation/reports/${report.id}`, token, {
+      await apiRequest(`/chat/moderation/reports/${report.id}`, {
         method: "PATCH",
         body: JSON.stringify({ action }),
       });
@@ -2080,7 +2155,7 @@ function ChatReportCard({ report, token, onChanged }) {
         <div className="reported-chat-messages">
           {messages.map((message) => (
             <p key={message.id}>
-              <b>{message.sender_kind}:</b> {message.message}
+              <b>{message.sender_username || message.sender_kind}:</b> {message.message}
               {message.photo_url ? <img src={itemPhotoUrl(message.photo_url)} alt="Photo shared in chat" loading="lazy" /> : null}
             </p>
           ))}
@@ -2095,7 +2170,7 @@ function ChatReportCard({ report, token, onChanged }) {
   );
 }
 
-function ListingReportCard({ report, token, onChanged }) {
+function ListingReportCard({ report, onChanged }) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
@@ -2103,7 +2178,7 @@ function ListingReportCard({ report, token, onChanged }) {
     setSaving(true);
     setError("");
     try {
-      await staffRequest(`/staff/listing-reports/${report.id}`, token, {
+      await apiRequest(`/staff/listing-reports/${report.id}`, {
         method: "PATCH",
         body: JSON.stringify({ action }),
       });
@@ -2142,14 +2217,19 @@ function ListingReportCard({ report, token, onChanged }) {
 
 function StaffDashboardPage() {
   const navigate = useNavigate();
-  const [token, setToken] = useState(() => sessionStorage.getItem(staffTokenKey) || "");
-  const [username, setUsername] = useState("");
+  const { user, loading: authLoading, signOut } = useAuth();
   const [tab, setTab] = useState("listings");
   const [listingStatus, setListingStatus] = useState("pending_review");
   const [items, setItems] = useState([]);
   const [revisions, setRevisions] = useState([]);
   const [listingReports, setListingReports] = useState([]);
   const [reports, setReports] = useState([]);
+  const [summary, setSummary] = useState({
+    pendingListings: 0,
+    pendingEdits: 0,
+    listingReports: 0,
+    chatReports: 0,
+  });
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const [refreshKey, setRefreshKey] = useState(0);
@@ -2159,37 +2239,37 @@ function StaffDashboardPage() {
     let refreshing = false;
     async function loadDashboard(showLoading = true) {
       if (refreshing) return;
-      if (!token) {
-        navigate("/staff/login", { replace: true });
+      if (!authLoading && (!user || user.role !== "staff")) {
+        navigate("/sign-in", { replace: true });
         return;
       }
+      if (authLoading) return;
       refreshing = true;
       if (showLoading) setLoading(true);
       try {
-        const session = await staffRequest("/staff/auth/session", token);
+        const summaryResult = await apiRequest("/staff/summary");
+        if (active) setSummary(summaryResult.summary);
         if (tab === "listings") {
-          const result = await staffRequest(`/staff/items?status=${encodeURIComponent(listingStatus)}`, token);
+          const result = await apiRequest(`/staff/items?status=${encodeURIComponent(listingStatus)}`);
           if (active) setItems(result.items);
         } else if (tab === "edits") {
-          const result = await staffRequest("/staff/revisions", token);
+          const result = await apiRequest("/staff/revisions");
           if (active) setRevisions(result.revisions);
         } else if (tab === "chats") {
-          const result = await staffRequest("/chat/moderation/reports", token);
+          const result = await apiRequest("/chat/moderation/reports");
           if (active) setReports(result.reports);
         } else if (tab === "listingReports") {
-          const result = await staffRequest("/staff/listing-reports", token);
+          const result = await apiRequest("/staff/listing-reports");
           if (active) setListingReports(result.reports);
         }
         if (active) {
-          setUsername(session.username);
           setError("");
         }
       } catch (requestError) {
         if (active) {
           setError(requestError.message);
-          if (requestError.message === "Staff login required.") {
-            sessionStorage.removeItem(staffTokenKey);
-            navigate("/staff/login", { replace: true });
+          if (requestError.message === "Sign in is required." || requestError.message === "Staff access is required.") {
+            navigate("/sign-in", { replace: true });
           }
         }
       } finally {
@@ -2203,36 +2283,87 @@ function StaffDashboardPage() {
       active = false;
       stopRefreshing();
     };
-  }, [token, tab, listingStatus, refreshKey, navigate]);
+  }, [authLoading, user, tab, listingStatus, refreshKey, navigate]);
 
   async function logout() {
     try {
-      await staffRequest("/staff/auth/logout", token, { method: "POST" });
+      await signOut();
     } catch (requestError) {
       setError(requestError.message);
     } finally {
-      sessionStorage.removeItem(staffTokenKey);
-      setToken("");
-      navigate("/staff/login", { replace: true });
+      navigate("/sign-in", { replace: true });
     }
   }
 
   const refresh = () => setRefreshKey((current) => current + 1);
-  const tabLabels = { listings: "Listings", edits: "Pending edits", listingReports: "Listing reports", chats: "Reported chats" };
+  const dashboardTiles = [
+    {
+      key: "listings",
+      label: "Pending listings",
+      count: summary.pendingListings,
+      description: "New reports waiting for approval",
+      icon: "✓",
+    },
+    {
+      key: "edits",
+      label: "Pending edits",
+      count: summary.pendingEdits,
+      description: "Owner changes awaiting review",
+      icon: "✎",
+    },
+    {
+      key: "listingReports",
+      label: "Listing reports",
+      count: summary.listingReports,
+      description: "Reported listings to investigate",
+      icon: "!",
+    },
+    {
+      key: "chats",
+      label: "Reported chats",
+      count: summary.chatReports,
+      description: "Conversations needing attention",
+      icon: "●",
+    },
+  ];
 
   return (
     <main className="feature-page page-width">
-      <PageIntro label="Moderation" description="Review listings and edits, and investigate reported listings and chats.">
-        Moderation dashboard
+      <PageIntro label="Administration" description="Review submissions, investigate reports, and keep the ReFound community safe.">
+        Admin dashboard
       </PageIntro>
       <div className="staff-dashboard-toolbar">
-        <span>Signed in as {username || "staff"}</span>
+        <div>
+          <span className="staff-dashboard-role">Staff workspace</span>
+          <b>Welcome, {user?.username || "admin"}</b>
+        </div>
         <button className="button button-light" type="button" onClick={logout}>Sign out</button>
       </div>
-      <div className="staff-moderation-tabs" role="tablist" aria-label="Moderation areas">
-        {Object.entries(tabLabels).map(([key, label]) => (
-          <button className={`button ${tab === key ? "button-dark" : "button-light"}`} type="button" role="tab" aria-selected={tab === key} key={key} onClick={() => setTab(key)}>{label}</button>
+      <section className="admin-tile-grid" aria-label="Moderation overview">
+        {dashboardTiles.map((tile) => (
+          <button
+            className={`admin-dashboard-tile${tab === tile.key ? " active" : ""}`}
+            type="button"
+            role="tab"
+            aria-selected={tab === tile.key}
+            key={tile.key}
+            onClick={() => setTab(tile.key)}
+          >
+            <span className="admin-tile-icon" aria-hidden="true">{tile.icon}</span>
+            <span className="admin-tile-content">
+              <span className="admin-tile-label">{tile.label}</span>
+              <strong>{tile.count}</strong>
+              <span className="admin-tile-description">{tile.description}</span>
+            </span>
+            <span className="admin-tile-arrow" aria-hidden="true">→</span>
+          </button>
         ))}
+      </section>
+      <div className="admin-queue-heading">
+        <div>
+          <span className="eyebrow">Moderation queue</span>
+          <h2>{dashboardTiles.find((tile) => tile.key === tab)?.label}</h2>
+        </div>
       </div>
       {tab === "listings" ? (
         <label className="moderation-filter">Listing status
@@ -2251,25 +2382,25 @@ function StaffDashboardPage() {
       {!loading && tab === "listings" ? (
         <div className="managed-list">
           {!items.length ? <div className="empty-state"><b>No listings in this queue.</b></div> : null}
-          {items.map((item) => <ListingModerationCard key={item.id} item={item} token={token} onChanged={refresh} />)}
+          {items.map((item) => <ListingModerationCard key={item.id} item={item} onChanged={refresh} />)}
         </div>
       ) : null}
       {!loading && tab === "edits" ? (
         <div className="managed-list">
           {!revisions.length ? <div className="empty-state"><b>No pending edits.</b></div> : null}
-          {revisions.map((revision) => <RevisionModerationCard key={revision.id} revision={revision} token={token} onChanged={refresh} />)}
+          {revisions.map((revision) => <RevisionModerationCard key={revision.id} revision={revision} onChanged={refresh} />)}
         </div>
       ) : null}
       {!loading && tab === "chats" ? (
         <div className="managed-list">
           {!reports.length ? <div className="empty-state"><b>No open chat reports.</b></div> : null}
-          {reports.map((report) => <ChatReportCard key={report.id} report={report} token={token} onChanged={refresh} />)}
+          {reports.map((report) => <ChatReportCard key={report.id} report={report} onChanged={refresh} />)}
         </div>
       ) : null}
       {!loading && tab === "listingReports" ? (
         <div className="managed-list">
           {!listingReports.length ? <div className="empty-state"><b>No open listing reports.</b></div> : null}
-          {listingReports.map((report) => <ListingReportCard key={report.id} report={report} token={token} onChanged={refresh} />)}
+          {listingReports.map((report) => <ListingReportCard key={report.id} report={report} onChanged={refresh} />)}
         </div>
       ) : null}
     </main>
@@ -2277,7 +2408,7 @@ function StaffDashboardPage() {
 }
 
 function Footer() {
-  return <footer className="site-footer"><div className="page-width footer-inner"><Link className="brand" to="/"><span className="brand-mark">r<span>.</span></span><span>ReFound</span></Link><span className="footer-meta">Zamboanga Peninsula Polytechnic State University · Lost and found · <Link className="footer-link" to="/staff/login">Staff login</Link></span></div></footer>;
+  return <footer className="site-footer"><div className="page-width footer-inner"><Link className="brand" to="/"><span className="brand-mark">r<span>.</span></span><span>ReFound</span></Link><span className="footer-meta">Zamboanga Peninsula Polytechnic State University · Lost and found · <Link className="footer-link" to="/staff">Staff dashboard</Link></span></div></footer>;
 }
 
 function NotFoundPage() {
@@ -2362,7 +2493,7 @@ export default function App() {
         <Route path="/manage" element={<ManagePage />} />
         <Route path="/chats" element={<ChatsPage />} />
         <Route path="/sign-in" element={<SignInPage />} />
-        <Route path="/staff/login" element={<StaffLoginPage />} />
+        <Route path="/staff/login" element={<Navigate to="/sign-in" replace />} />
         <Route path="/staff" element={<StaffDashboardPage />} />
         <Route path="*" element={<NotFoundPage />} />
       </Routes>

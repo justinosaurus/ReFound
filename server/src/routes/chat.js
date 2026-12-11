@@ -6,8 +6,7 @@ const pool = require("../config/db");
 const { photoUpload, validPhoto } = require("../lib/photoUpload");
 const resolveItem = require("../lib/resolveItem");
 const { loadAccountProfiles } = require("../lib/userProfiles");
-const { requireStaff } = require("./staffAuth");
-const { optionalAccountUser } = require("../lib/localAuth");
+const { optionalAccountUser, requireStaff } = require("../lib/localAuth");
 
 const router = express.Router();
 const guestCookieName = "refound_guest";
@@ -90,6 +89,15 @@ function chatIdentity(req, res) {
   return { ...guest, key: `guest:${guest.keyHash}` };
 }
 
+async function ensureParticipant(conversationId, identity) {
+  await pool.execute(
+    `INSERT INTO chat_participants (conversation_id, participant_kind, participant_key_hash)
+     VALUES (?, ?, ?)
+     ON DUPLICATE KEY UPDATE conversation_id = VALUES(conversation_id)`,
+    [conversationId, identity.kind, identity.keyHash],
+  );
+}
+
 function rateLimited(req, res) {
   const ip = req.ip;
   const now = Date.now();
@@ -144,6 +152,11 @@ router.post("/conversations", asyncHandler(async (req, res) => {
     );
     conversation = { id: result.insertId, status: "open" };
   }
+  const ownerIdentity = item.owner_uid
+    ? { kind: "account", keyHash: hash(item.owner_uid) }
+    : { kind: "management", keyHash: item.management_token_hash };
+  await ensureParticipant(conversation.id, ownerIdentity);
+  await ensureParticipant(conversation.id, identity);
   res.status(201).json({ conversationId: conversation.id, itemTitle: item.title, status: conversation.status });
 }));
 
@@ -154,16 +167,52 @@ router.get("/conversations", asyncHandler(async (req, res) => {
   const legacyOwnerKey = typeof managementToken === "string" && /^[A-Za-z0-9_-]{43}$/.test(managementToken)
     ? `management:${hash(managementToken)}`
     : "";
+  const activeParticipant = legacyOwnerKey
+    ? { kind: "management", keyHash: hash(managementToken) }
+    : { kind: identity.kind, keyHash: identity.keyHash };
   const [rows] = await pool.execute(
     `SELECT c.id, c.item_id, c.status, c.updated_at, i.status AS item_status, i.title, i.type, i.category, i.description,
-            i.public_name, i.location, i.event_date, i.photo_url,
-            CASE WHEN c.owner_key = ? OR c.owner_key = ? THEN 'listing owner' ELSE 'interested person' END AS participant_role
-     FROM chat_conversations c JOIN items i ON i.id = c.item_id
+            i.location, i.event_date, i.photo_url,
+            CASE WHEN c.owner_key = ? OR c.owner_key = ?
+              THEN COALESCE(interested.username, 'Guest')
+              ELSE COALESCE(owner.username, i.public_name, 'Listing owner')
+            END AS participant_name
+     FROM chat_conversations c
+     JOIN items i ON i.id = c.item_id
+     LEFT JOIN user_accounts owner ON owner.uid = i.owner_uid
+     LEFT JOIN user_accounts interested
+       ON c.interested_key = CONCAT('account:', SHA2(interested.uid, 256))
      WHERE c.interested_key = ? OR c.owner_key = ? OR c.owner_key = ?
      ORDER BY c.updated_at DESC LIMIT 100`,
     [identity.key, legacyOwnerKey, identity.key, identity.key, legacyOwnerKey],
   );
-  res.json({ conversations: rows });
+  await Promise.all(rows.map((conversation) => ensureParticipant(conversation.id, activeParticipant)));
+  let unreadByConversation = new Map();
+  if (rows.length) {
+    const placeholders = rows.map(() => "?").join(", ");
+    const [unreadRows] = await pool.execute(
+      `SELECT c.id, COUNT(m.id) AS unread_count
+       FROM chat_conversations c
+       JOIN chat_participants p
+         ON p.conversation_id = c.id
+         AND p.participant_kind = ?
+         AND p.participant_key_hash = ?
+       LEFT JOIN chat_messages m
+         ON m.conversation_id = c.id
+         AND m.sender_key_hash <> ?
+         AND m.created_at > COALESCE(p.last_read_at, c.created_at)
+       WHERE c.id IN (${placeholders})
+       GROUP BY c.id`,
+      [activeParticipant.kind, activeParticipant.keyHash, activeParticipant.keyHash, ...rows.map((conversation) => conversation.id)],
+    );
+    unreadByConversation = new Map(unreadRows.map((row) => [String(row.id), Number(row.unread_count)]));
+  }
+  res.json({
+    conversations: rows.map((conversation) => ({
+      ...conversation,
+      unread_count: unreadByConversation.get(String(conversation.id)) || 0,
+    })),
+  });
 }));
 
 async function authorizeConversation(req, res, conversationId) {
@@ -180,9 +229,14 @@ async function authorizeConversation(req, res, conversationId) {
     [conversationId, identity.key, identity.key, managementKey || ""],
   );
   if (!rows.length) return { identity, forbidden: true };
+  const activeParticipant = rows[0].owner_key === managementKey
+    ? { kind: "management", keyHash: hash(managementToken) }
+    : { kind: identity.kind, keyHash: identity.keyHash };
+  await ensureParticipant(rows[0].id, activeParticipant);
   return {
     identity,
     management: rows[0].owner_key === managementKey,
+    participant: activeParticipant,
     conversation: rows[0],
     forbidden: false,
   };
@@ -194,13 +248,25 @@ router.get("/conversations/:id/messages", asyncHandler(async (req, res) => {
   const access = await authorizeConversation(req, res, id);
   if (access.forbidden) return res.status(404).json({ error: "Conversation not found." });
   const [messages] = await pool.execute(
-    "SELECT id, sender_kind, sender_key_hash, message, photo_url, created_at FROM chat_messages WHERE conversation_id = ? ORDER BY created_at ASC LIMIT 500",
+    `SELECT m.id, m.sender_kind, m.sender_key_hash, m.message, m.photo_url, m.created_at,
+            sender.username AS sender_username
+     FROM chat_messages m
+     LEFT JOIN user_accounts sender
+       ON m.sender_kind = 'account'
+       AND SHA2(sender.uid, 256) = m.sender_key_hash
+     WHERE m.conversation_id = ?
+     ORDER BY m.created_at ASC LIMIT 500`,
     [id],
   );
   const senderKeyHash = access.management ? hash(req.get("x-management-token")) : access.identity.keyHash;
+  await pool.execute(
+    "UPDATE chat_participants SET last_read_at = CURRENT_TIMESTAMP WHERE conversation_id = ? AND participant_kind = ? AND participant_key_hash = ?",
+    [id, access.participant.kind, access.participant.keyHash],
+  );
   res.json({
-    messages: messages.map(({ sender_key_hash, ...message }) => ({
+    messages: messages.map(({ sender_key_hash, sender_username, ...message }) => ({
       ...message,
+      sender_username,
       is_own: sender_key_hash === senderKeyHash,
     })),
   });
@@ -349,10 +415,10 @@ router.patch("/moderation/reports/:reportId", requireStaff, asyncHandler(async (
       [action, reportId],
     );
     await connection.execute(
-      "INSERT INTO moderation_actions (actor_staff_id, actor_username, target_type, target_id, action, reason) VALUES (?, ?, 'chat', ?, ?, ?)",
+      "INSERT INTO moderation_actions (actor_user_uid, actor_username, target_type, target_id, action, reason) VALUES (?, ?, 'chat', ?, ?, ?)",
       [
-        req.staffSession.session.userId,
-        req.staffSession.session.username,
+        req.accountUser.uid,
+        req.accountUser.username,
         String(report.conversation_id),
         action === "reviewed" ? "review_chat_report" : "dismiss_chat_report",
         report.reason,
@@ -372,12 +438,19 @@ router.get("/moderation/conversations/:id", requireStaff, asyncHandler(async (re
     );
     if (!reports.length) return null;
     const [conversationMessages] = await connection.execute(
-      "SELECT id, sender_kind, message, photo_url, created_at FROM chat_messages WHERE conversation_id = ? ORDER BY created_at ASC LIMIT 500",
+      `SELECT m.id, m.sender_kind, m.message, m.photo_url, m.created_at,
+              sender.username AS sender_username
+       FROM chat_messages m
+       LEFT JOIN user_accounts sender
+         ON m.sender_kind = 'account'
+         AND SHA2(sender.uid, 256) = m.sender_key_hash
+       WHERE m.conversation_id = ?
+       ORDER BY m.created_at ASC LIMIT 500`,
       [id],
     );
     await connection.execute(
-      "INSERT INTO moderation_actions (actor_staff_id, actor_username, target_type, target_id, action, reason) VALUES (?, ?, 'chat', ?, 'view_reported_conversation', ?)",
-      [req.staffSession.session.userId, req.staffSession.session.username, String(id), reports[0].reason],
+      "INSERT INTO moderation_actions (actor_user_uid, actor_username, target_type, target_id, action, reason) VALUES (?, ?, 'chat', ?, 'view_reported_conversation', ?)",
+      [req.accountUser.uid, req.accountUser.username, String(id), reports[0].reason],
     );
     return conversationMessages;
   });

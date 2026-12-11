@@ -4,6 +4,7 @@ const express = require("express");
 const pool = require("../config/db");
 const {
   createAccountSession,
+  persistAccountSession,
   optionalAccountUser,
   requireAccountUser,
   revokeAccountSession,
@@ -33,22 +34,36 @@ function validEmail(value) {
     /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim());
 }
 
+function validUsername(value) {
+  return typeof value === "string" && /^[a-zA-Z0-9_.-]{3,30}$/.test(value.trim());
+}
+
 function invalid(message, status = 400) {
   const error = new Error(message);
   error.status = status;
   return error;
 }
 
-function createSessionResponse(res, account, status = 200) {
+async function createSessionResponse(res, account, status = 200) {
   const session = createAccountSession(account);
+  await persistAccountSession(session);
+  const { tokenHash, ...clientSession } = session;
   res.status(status).json({
-    ...session,
-    user: { uid: account.uid, email: account.email },
+    ...clientSession,
+    user: {
+      uid: account.uid,
+      username: account.username,
+      email: account.email,
+      role: account.role,
+    },
   });
 }
 
 router.post("/register", asyncHandler(async (req, res) => {
   const body = bodyObject(req);
+  if (!validUsername(body.username)) {
+    throw invalid("Username must be 3 to 30 characters and contain only letters, numbers, dots, underscores, or hyphens.");
+  }
   if (!validEmail(body.email)) throw invalid("Enter a valid email address.");
   if (typeof body.password !== "string" || body.password.length < 6 || body.password.length > 128) {
     throw invalid("Password must be between 6 and 128 characters.");
@@ -59,6 +74,7 @@ router.post("/register", asyncHandler(async (req, res) => {
   }
 
   const email = body.email.trim().toLowerCase();
+  const username = body.username.trim().toLowerCase();
   const uid = crypto.randomUUID();
   const salt = crypto.randomBytes(16).toString("hex");
   const derivedKey = await scrypt(body.password, salt, 64);
@@ -67,8 +83,8 @@ router.post("/register", asyncHandler(async (req, res) => {
   try {
     await connection.beginTransaction();
     await connection.execute(
-      "INSERT INTO user_accounts (uid, email, password_hash) VALUES (?, ?, ?)",
-      [uid, email, passwordHash],
+      "INSERT INTO user_accounts (uid, username, email, password_hash, role) VALUES (?, ?, ?, ?, 'user')",
+      [uid, username, email, passwordHash],
     );
     await connection.execute(
       "INSERT INTO user_profiles (account_uid, first_name, last_name) VALUES (?, ?, ?)",
@@ -77,19 +93,30 @@ router.post("/register", asyncHandler(async (req, res) => {
     await connection.commit();
   } catch (error) {
     await connection.rollback();
-    if (error.code === "ER_DUP_ENTRY") throw invalid("An account already uses this email. Sign in instead.", 409);
+    if (error.code === "ER_DUP_ENTRY") {
+      const [matches] = await connection.execute(
+        "SELECT username, email FROM user_accounts WHERE username = ? OR email = ? LIMIT 1",
+        [username, email],
+      );
+      const match = matches[0];
+      if (match?.username === username) {
+        throw invalid("That username is already in use.", 409);
+      }
+      throw invalid("An account already uses this email. Sign in instead.", 409);
+    }
     throw error;
   } finally {
     connection.release();
   }
 
-  createSessionResponse(res, { uid, email }, 201);
+  await createSessionResponse(res, { uid, username, email, role: "user" }, 201);
 }));
 
 router.post("/login", asyncHandler(async (req, res) => {
   const body = bodyObject(req);
-  if (!validEmail(body.email) || typeof body.password !== "string" || body.password.length > 128) {
-    throw invalid("Enter a valid email address and password.");
+  if (typeof body.identifier !== "string" || !body.identifier.trim() ||
+      body.identifier.length > 254 || typeof body.password !== "string" || body.password.length > 128) {
+    throw invalid("Enter a username or email address and password.");
   }
 
   const ip = req.ip;
@@ -102,10 +129,10 @@ router.post("/login", asyncHandler(async (req, res) => {
     loginFailures.delete(ip);
   }
 
-  const email = body.email.trim().toLowerCase();
+  const identifier = body.identifier.trim().toLowerCase();
   const [accounts] = await pool.execute(
-    "SELECT uid, email, password_hash FROM user_accounts WHERE email = ?",
-    [email],
+    "SELECT uid, username, email, password_hash, role FROM user_accounts WHERE username = ? OR email = ? LIMIT 1",
+    [identifier, identifier],
   );
   const [algorithm, salt, expectedHex] = (accounts[0]?.password_hash || "").split("$");
   let valid = false;
@@ -121,20 +148,20 @@ router.post("/login", asyncHandler(async (req, res) => {
       startedAt: current && Date.now() - current.startedAt < loginWindow ? current.startedAt : Date.now(),
       count: current && Date.now() - current.startedAt < loginWindow ? current.count + 1 : 1,
     });
-    return res.status(401).json({ error: "Email or password is incorrect." });
+    return res.status(401).json({ error: "Username, email, or password is incorrect." });
   }
 
   loginFailures.delete(ip);
-  createSessionResponse(res, accounts[0]);
+  await createSessionResponse(res, accounts[0]);
 }));
 
 router.get("/session", requireAccountUser, (req, res) => {
   res.json({ user: req.accountUser });
 });
 
-router.post("/logout", optionalAccountUser, (req, res) => {
-  if (req.accountSessionTokenHash) revokeAccountSession(req.accountSessionTokenHash);
+router.post("/logout", optionalAccountUser, asyncHandler(async (req, res) => {
+  if (req.accountSessionTokenHash) await revokeAccountSession(req.accountSessionTokenHash);
   res.status(204).end();
-});
+}));
 
 module.exports = router;
