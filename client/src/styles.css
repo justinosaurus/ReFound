@@ -1,5 +1,5 @@
 /* =====================================================
-   ZPPSU ReFound — Maroon & Gold theme (flat, high contrast)
+   ZPPSU ReFound — Material 3-inspired maroon and gold
    ===================================================== */
 :root {
   font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
@@ -10,23 +10,42 @@
   font-optical-sizing: auto;
   font-weight: 400;
 
-  --maroon-900: #4a0b12;
-  --maroon-800: #6b121c;
+  --maroon-900: #3f0910;
+  --maroon-800: #68121d;
   --maroon-700: #861a26;
-  --maroon-100: #f6e5e7;
+  --maroon-100: #f7e6e8;
   --gold-500: #f2b400;
-  --gold-400: #ffc82e;
-  --gold-200: #fbe4a0;
+  --gold-400: #ffd45f;
+  --gold-200: #fbe3a1;
   --gold-100: #fff4d1;
 
-  --ink: #1f1717;
-  --muted: #5f5254;
-  --line: #e4d8d2;
-  --border-strong: #c9b8b3;
-  --surface: #ffffff;
-  --page: #faf6f0;
-  --shadow: 0 1px 3px rgb(74 11 18 / 10%), 0 4px 12px rgb(74 11 18 / 6%);
-  --radius: 14px;
+  --ink: #24191b;
+  --muted: #65575a;
+  --line: #ded2d1;
+  --border-strong: #9f8d90;
+  --surface: #fffdfb;
+  --surface-container: #f7efec;
+  --surface-container-high: #f1e7e3;
+  --page: #fbf7f3;
+  --primary: #761824;
+  --on-primary: #ffffff;
+  --primary-container: #ffdadd;
+  --on-primary-container: #3a0710;
+  --secondary: #735b00;
+  --on-secondary: #ffffff;
+  --secondary-container: #ffe08a;
+  --on-secondary-container: #241900;
+  --error: #b3261e;
+  --on-error: #ffffff;
+  --error-container: #f9dedc;
+  --success: #20633a;
+  --on-success: #ffffff;
+  --success-container: #d8efe0;
+  --focus: #3f0910;
+  --shadow: 0 1px 2px rgb(63 9 16 / 12%), 0 4px 12px rgb(63 9 16 / 8%);
+  --shadow-raised: 0 8px 24px rgb(63 9 16 / 16%);
+  --radius: 16px;
+  --radius-lg: 28px;
 }
 
 * { box-sizing: border-box; }
@@ -39,7 +58,7 @@ button { cursor: pointer; }
 h1, h2, h3, p { margin-top: 0; }
 h1, h2 { font-family: inherit; letter-spacing: -1px; color: var(--maroon-800); }
 
-:focus-visible { outline: 3px solid var(--gold-500); outline-offset: 2px; }
+:focus-visible { outline: 3px solid var(--gold-400); outline-offset: 2px; box-shadow: 0 0 0 5px var(--focus); }
 .page-width { width: min(100% - 32px, 1120px); margin-inline: auto; }
 
 /* ---------- Header ---------- */

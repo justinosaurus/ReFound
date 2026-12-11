@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Link, Navigate, NavLink, Route, Routes, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 
 import { localAuthorizationHeader, useAuth } from "./auth/AuthContext.jsx";
@@ -17,6 +18,98 @@ const itemStatusLabels = {
   hidden: "Hidden",
   removed: "Removed",
 };
+
+function ModalDialog({
+  children,
+  id,
+  ariaLabel,
+  ariaLabelledby,
+  ariaDescribedby,
+  panelClassName = "",
+  backdropClassName = "",
+  onDismiss,
+}) {
+  const panelRef = useRef(null);
+  const dismissRef = useRef(onDismiss);
+  dismissRef.current = onDismiss;
+
+  useEffect(() => {
+    const trigger = document.activeElement;
+    const appRoot = document.getElementById("root");
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    if (appRoot) appRoot.inert = true;
+
+    const focusableSelector = [
+      "a[href]",
+      "button:not([disabled])",
+      "input:not([disabled])",
+      "select:not([disabled])",
+      "textarea:not([disabled])",
+      '[tabindex]:not([tabindex="-1"])',
+    ].join(",");
+
+    function handleKeyDown(event) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        dismissRef.current();
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const focusable = [...(panelRef.current?.querySelectorAll(focusableSelector) || [])]
+        .filter((element) => !element.hasAttribute("hidden") && element.offsetParent !== null);
+      if (!focusable.length) {
+        event.preventDefault();
+        panelRef.current?.focus();
+        return;
+      }
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    }
+
+    document.addEventListener("keydown", handleKeyDown);
+    const focusTarget = panelRef.current?.querySelector("[data-autofocus], [autofocus]") || panelRef.current?.querySelector(focusableSelector) || panelRef.current;
+    focusTarget?.focus();
+
+    return () => {
+      document.removeEventListener("keydown", handleKeyDown);
+      document.body.style.overflow = previousOverflow;
+      if (appRoot) appRoot.inert = false;
+      if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus();
+    };
+  }, [ariaLabelledby]);
+
+  return createPortal(
+    <div
+      className={`modal-backdrop ${backdropClassName}`.trim()}
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) onDismiss();
+      }}
+    >
+      <section
+        ref={panelRef}
+        id={id}
+        className={`modal-panel ${panelClassName}`.trim()}
+        role="dialog"
+        aria-modal="true"
+        aria-label={ariaLabel}
+        aria-labelledby={ariaLabelledby}
+        aria-describedby={ariaDescribedby}
+        tabIndex="-1"
+      >
+        {children}
+      </section>
+    </div>,
+    document.body,
+  );
+}
 
 function todayDate() {
   const date = new Date();
@@ -159,7 +252,7 @@ function HeaderSearch() {
     const next = new URLSearchParams();
     if (value.trim()) next.set("q", value.trim());
     if (onBrowse) {
-      ["type", "category"].forEach((key) => { if (params.get(key)) next.set(key, params.get(key)); });
+      ["type", "category", "sort"].forEach((key) => { if (params.get(key)) next.set(key, params.get(key)); });
     }
     const query = next.toString();
     navigate(`/browse${query ? `?${query}` : ""}`);
@@ -235,15 +328,6 @@ function Header() {
     return () => window.clearTimeout(timer);
   }, [chatNotification]);
 
-  useEffect(() => {
-    if (!accountOpen) return undefined;
-    function closeOnEscape(event) {
-      if (event.key === "Escape") setAccountOpen(false);
-    }
-    window.addEventListener("keydown", closeOnEscape);
-    return () => window.removeEventListener("keydown", closeOnEscape);
-  }, [accountOpen]);
-
   async function handleSignOut() {
     setAuthError("");
     try {
@@ -278,24 +362,27 @@ function Header() {
         <Link className="nav-cta" to="/report?type=lost">Report an Item <ArrowIcon /></Link>
       </div>
       {user && accountOpen ? (
-        <>
-          <button className="account-backdrop" type="button" aria-label="Close account menu" onClick={() => setAccountOpen(false)} />
-          <aside className="account-drawer" id="account-drawer" role="dialog" aria-modal="true" aria-label="Account menu">
-            <div className="account-drawer-heading">
-              <h2>Account</h2>
-              <button className="account-close" type="button" aria-label="Close account menu" onClick={() => setAccountOpen(false)}>×</button>
+        <ModalDialog
+          id="account-drawer"
+          ariaLabel="Account menu"
+          panelClassName="account-drawer"
+          backdropClassName="account-modal-backdrop"
+          onDismiss={() => setAccountOpen(false)}
+        >
+          <div className="account-drawer-heading">
+            <h2>Account</h2>
+            <button className="account-close" type="button" aria-label="Close account menu" onClick={() => setAccountOpen(false)}>×</button>
+          </div>
+          <div className="account-summary">
+            <AccountIcon />
+            <div>
+              <b>{user.username}</b>
+              <span>{user.email || "Staff account"}</span>
             </div>
-            <div className="account-summary">
-              <AccountIcon />
-              <div>
-                <b>{user.username}</b>
-                <span>{user.email || "Staff account"}</span>
-              </div>
-            </div>
-            {user.role === "staff" ? <Link className="button button-light account-sign-out" to="/staff">Moderation dashboard</Link> : null}
-            <button className="button button-dark account-sign-out" type="button" onClick={handleSignOut}>Sign out</button>
-          </aside>
-        </>
+          </div>
+          {user.role === "staff" ? <Link className="button button-light account-sign-out" to="/staff">Moderation dashboard</Link> : null}
+          <button className="button button-dark account-sign-out" type="button" onClick={handleSignOut}>Sign out</button>
+        </ModalDialog>
       ) : null}
       {authError ? <p className="form-message error-message page-width" role="alert">{authError}</p> : null}
       {chatNotification ? (
@@ -335,6 +422,7 @@ function ApiStatus() {
 function HomePage() {
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
+  const highlightedReportId = params.get("report");
   const [error, setError] = useState("");
   const [tab, setTab] = useState("all");
 
@@ -454,6 +542,7 @@ function ModerationAccountDetails({ profile, label }) {
 function SignInPage() {
   const { user, loading, error: stateError, login, register } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
   const [creatingAccount, setCreatingAccount] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
@@ -466,20 +555,16 @@ function SignInPage() {
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [error, setError] = useState("");
-  const destination = user?.role === "staff" ? "/staff" : "/browse";
+  const requestedDestination = location.state?.from;
+  const destination = user?.role === "staff"
+    ? "/staff"
+    : requestedDestination
+      ? `${requestedDestination.pathname || "/browse"}${requestedDestination.search || ""}${requestedDestination.hash || ""}`
+      : "/browse";
 
   useEffect(() => {
     if (!loading && user) navigate(destination, { replace: true });
   }, [destination, loading, navigate, user]);
-
-  useEffect(() => {
-    if (!guestConfirmationOpen) return undefined;
-    function closeOnEscape(event) {
-      if (event.key === "Escape") setGuestConfirmationOpen(false);
-    }
-    window.addEventListener("keydown", closeOnEscape);
-    return () => window.removeEventListener("keydown", closeOnEscape);
-  }, [guestConfirmationOpen]);
 
   async function submitPassword(event) {
     event.preventDefault();
@@ -501,7 +586,12 @@ function SignInPage() {
       } else {
         authenticatedUser = await login(identifier.trim(), password);
       }
-      navigate(authenticatedUser.role === "staff" ? "/staff" : "/browse", { replace: true });
+      const returnTo = authenticatedUser.role === "staff"
+        ? "/staff"
+        : requestedDestination
+          ? `${requestedDestination.pathname || "/browse"}${requestedDestination.search || ""}${requestedDestination.hash || ""}`
+          : "/browse";
+      navigate(returnTo, { replace: true });
     } catch (authError) {
       setError(authError.message || "Authentication failed. Please try again.");
     }
@@ -590,16 +680,19 @@ function SignInPage() {
         </div>
       ) : null}
       {guestConfirmationOpen ? (
-        <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setGuestConfirmationOpen(false); }}>
-          <section className="feature-form confirmation-dialog modal-panel" role="dialog" aria-modal="true" aria-labelledby="guest-confirm-title" aria-describedby="guest-confirm-description">
-            <h2 id="guest-confirm-title">Continue without an account?</h2>
-            <p id="guest-confirm-description">As a guest, you can browse listings and use guest chat, but you can’t submit or manage reports. Guest chats may be lost if you clear browser data or switch devices.</p>
-            <div className="confirmation-actions">
-              <button className="button button-light" type="button" autoFocus onClick={() => setGuestConfirmationOpen(false)}>Cancel</button>
-              <button className="button button-dark" type="button" onClick={() => navigate("/browse")}>Continue as a guest</button>
-            </div>
-          </section>
-        </div>
+        <ModalDialog
+          ariaLabelledby="guest-confirm-title"
+          ariaDescribedby="guest-confirm-description"
+          panelClassName="feature-form confirmation-dialog"
+          onDismiss={() => setGuestConfirmationOpen(false)}
+        >
+          <h2 id="guest-confirm-title">Continue without an account?</h2>
+          <p id="guest-confirm-description">As a guest, you can browse listings and use guest chat, but you can’t submit or manage reports. Guest chats may be lost if you clear browser data or switch devices.</p>
+          <div className="confirmation-actions">
+            <button className="button button-light" type="button" data-autofocus onClick={() => setGuestConfirmationOpen(false)}>Cancel</button>
+            <button className="button button-dark" type="button" onClick={() => navigate("/browse")}>Continue as a guest</button>
+          </div>
+        </ModalDialog>
       ) : null}
     </main>
   );
@@ -641,18 +734,36 @@ function countByType(list) {
 }
 
 function ItemTabs({ value, onChange, counts, panelId }) {
+  const tabRefs = useRef([]);
+
+  function handleKeyDown(event, index) {
+    let nextIndex;
+    if (event.key === "ArrowRight") nextIndex = (index + 1) % tabDefs.length;
+    if (event.key === "ArrowLeft") nextIndex = (index - 1 + tabDefs.length) % tabDefs.length;
+    if (event.key === "Home") nextIndex = 0;
+    if (event.key === "End") nextIndex = tabDefs.length - 1;
+    if (nextIndex === undefined) return;
+    event.preventDefault();
+    const [nextKey] = tabDefs[nextIndex];
+    onChange(nextKey);
+    tabRefs.current[nextIndex]?.focus();
+  }
+
   return (
     <div className="tab-bar" role="tablist" aria-label="Report type">
-      {tabDefs.map(([key, label]) => (
+      {tabDefs.map(([key, label], index) => (
         <button
           key={key}
+          ref={(element) => { tabRefs.current[index] = element; }}
           type="button"
           role="tab"
           id={`tab-${key}`}
           aria-selected={value === key}
+          tabIndex={value === key ? 0 : -1}
           aria-controls={panelId}
           className={`tab tab-${key}${value === key ? " active" : ""}`}
           onClick={() => onChange(key)}
+          onKeyDown={(event) => handleKeyDown(event, index)}
         >
           <span>{label}</span>
           {counts ? <span className="tab-count">{counts[key]}</span> : null}
@@ -663,12 +774,14 @@ function ItemTabs({ value, onChange, counts, panelId }) {
 }
 
 function ItemCard({ item }) {
+  const { user } = useAuth();
   const [chatError, setChatError] = useState("");
   const navigate = useNavigate();
   const [listingReportReason, setListingReportReason] = useState("");
   const [listingReportError, setListingReportError] = useState("");
   const [listingReportMessage, setListingReportMessage] = useState("");
   const [reportListingOpen, setReportListingOpen] = useState(false);
+  const [guestChatOpen, setGuestChatOpen] = useState(false);
 
   async function startChat() {
     setChatError("");
@@ -681,6 +794,20 @@ function ItemCard({ item }) {
     } catch (requestError) {
       setChatError(requestError.message);
     }
+  }
+
+  function beginChat() {
+    if (!user && !localStorage.getItem("refound-guest-chat-explained")) {
+      setGuestChatOpen(true);
+      return;
+    }
+    startChat();
+  }
+
+  function confirmGuestChat() {
+    localStorage.setItem("refound-guest-chat-explained", "true");
+    setGuestChatOpen(false);
+    startChat();
   }
 
   async function reportListing(event) {
@@ -722,9 +849,8 @@ function ItemCard({ item }) {
       {item.public_name || item.public_contact ? <small>Visible to anyone who can view this listing.</small> : null}
       <div className="item-footer">
         <div className="item-actions">
-          <button className="button button-light" type="button" onClick={startChat}>Chat privately</button>
+          <button className="button button-dark" type="button" onClick={beginChat}>Chat privately</button>
         </div>
-        <p className="chat-note">Guest chat access may be lost if browser data is cleared or you change devices. Do not share sensitive personal details.</p>
         <ErrorMessage>{chatError}</ErrorMessage>
         <button className="text-button" type="button" onClick={() => setReportListingOpen((open) => !open)}>
           {reportListingOpen ? "Cancel listing report" : "Report listing"}
@@ -738,6 +864,21 @@ function ItemCard({ item }) {
         ) : null}
         <SuccessMessage>{listingReportMessage}</SuccessMessage>
       </div>
+      {guestChatOpen ? (
+        <ModalDialog
+          ariaLabelledby={`guest-chat-title-${item.id}`}
+          ariaDescribedby={`guest-chat-description-${item.id}`}
+          panelClassName="feature-form confirmation-dialog"
+          onDismiss={() => setGuestChatOpen(false)}
+        >
+          <h2 id={`guest-chat-title-${item.id}`}>Chat privately as a guest?</h2>
+          <p id={`guest-chat-description-${item.id}`}>This chat is private to you and the listing owner. Guest access is saved in this browser, so clearing browser data or switching devices may remove it. Don’t share sensitive personal details.</p>
+          <div className="confirmation-actions">
+            <button className="button button-light" type="button" data-autofocus onClick={() => setGuestChatOpen(false)}>Cancel</button>
+            <button className="button button-dark" type="button" onClick={confirmGuestChat}>Start chat</button>
+          </div>
+        </ModalDialog>
+      ) : null}
     </article>
   );
 }
@@ -747,10 +888,14 @@ function BrowsePage() {
   const type = ["lost", "found"].includes(params.get("type")) ? params.get("type") : "all";
   const query = (params.get("q") || "").trim();
   const category = categories.includes(params.get("category")) ? params.get("category") : "all";
-  const [sort, setSort] = useState("newest");
+  const sort = params.get("sort") === "oldest" ? "oldest" : "newest";
+  const [searchValue, setSearchValue] = useState(query);
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [retryKey, setRetryKey] = useState(0);
+
+  useEffect(() => setSearchValue(query), [query]);
 
   useEffect(() => {
     let active = true;
@@ -774,13 +919,18 @@ function BrowsePage() {
       active = false;
       stopRefreshing();
     };
-  }, [query]);
+  }, [query, retryKey]);
 
   function setParam(key, value) {
     const next = new URLSearchParams(params);
     if (!value || value === "all") next.delete(key);
     else next.set(key, value);
     setParams(next, { replace: true });
+  }
+
+  function submitSearch(event) {
+    event.preventDefault();
+    setParam("q", searchValue.trim());
   }
 
   const counts = countByType(items);
@@ -790,54 +940,78 @@ function BrowsePage() {
       const diff = new Date(second.event_date) - new Date(first.event_date);
       return sort === "newest" ? diff : -diff;
     });
-  const filtered = Boolean(query) || category !== "all";
+  const filtered = Boolean(query) || type !== "all" || category !== "all";
   const typeLabel = type === "all" ? "" : `${type} `;
 
   return (
     <main className="feature-page page-width">
-      <PageIntro label="Browse reports" description="Use the search bar at the top, then switch tabs to see lost or found items. Start a private chat to contact the listing owner.">
+      <PageIntro label="Browse reports" description="Search and combine filters in the Browse toolbar, then start a private chat to contact the listing owner.">
         Browse lost<br />and found items
       </PageIntro>
 
-      <ItemTabs value={type} onChange={(next) => setParam("type", next)} counts={counts} panelId="items-panel" />
-
-      <div className="filter-row">
-        <div className="filter-controls">
-          <label className="filter-field">
-            <span>Filter</span>
+      <section className="browse-toolbar" aria-labelledby="browse-toolbar-title">
+        <div className="browse-toolbar-heading">
+          <div>
+            <span className="eyebrow">Browse toolbar</span>
+            <h2 id="browse-toolbar-title">Find an item</h2>
+          </div>
+          <span>{loading ? "Updating results…" : `${visible.length} ${visible.length === 1 ? "result" : "results"}`}</span>
+        </div>
+        <form className="browse-search" role="search" onSubmit={submitSearch}>
+          <label className="search-field">
+            <span>Search</span>
+            <input type="search" value={searchValue} onChange={(event) => setSearchValue(event.target.value)} placeholder="Item, location, or category" maxLength="100" />
+          </label>
+          <button className="button button-dark" type="submit">Search</button>
+        </form>
+        <div className="browse-filter-grid">
+          <label>
+            <span>Item type</span>
+            <select value={type} onChange={(event) => setParam("type", event.target.value)}>
+              <option value="all">All items</option>
+              <option value="lost">Lost items</option>
+              <option value="found">Found items</option>
+            </select>
+          </label>
+          <label>
+            <span>Category</span>
             <select aria-label="Filter by category" value={category} onChange={(event) => setParam("category", event.target.value)}>
               <option value="all">All categories</option>
               {categories.map((name) => <option key={name} value={name}>{name}</option>)}
             </select>
           </label>
-          <label className="sort-field">
+          <label>
             <span>Sort</span>
-            <select value={sort} onChange={(event) => setSort(event.target.value)}>
-            <option value="newest">Newest first</option>
-            <option value="oldest">Oldest first</option>
+            <select value={sort} onChange={(event) => setParam("sort", event.target.value)}>
+              <option value="newest">Newest first</option>
+              <option value="oldest">Oldest first</option>
             </select>
           </label>
         </div>
-      </div>
+      </section>
 
-      <div className="results-bar" aria-live="polite">
+      <ItemTabs value={type} onChange={(next) => setParam("type", next)} counts={counts} panelId="items-panel" />
+
+      <div className="results-bar" role="status" aria-live="polite">
         <span>
           {loading ? "Loading reports…" : `${visible.length} ${typeLabel}${visible.length === 1 ? "report" : "reports"}`}
           {query ? <> for “<b>{query}</b>”</> : null}
           {category !== "all" ? <> in <b>{category}</b></> : null}
         </span>
         {filtered ? (
-          <button className="text-button" type="button" onClick={() => setParams(type === "all" ? {} : { type }, { replace: true })}>Clear search &amp; filters</button>
+          <button className="text-button" type="button" onClick={() => setParams({}, { replace: true })}>Clear search &amp; filters</button>
         ) : null}
       </div>
 
       <ErrorMessage>{error}</ErrorMessage>
+      {error ? <button className="button button-light retry-button" type="button" onClick={() => setRetryKey((key) => key + 1)}>Try loading again</button> : null}
       <div role="tabpanel" id="items-panel" aria-labelledby={`tab-${type}`}>
         {!loading && !error && !visible.length ? (
           <div className="empty-state">
             <b>No {typeLabel}reports found.</b>
             <span>{filtered ? "Try a different search or clear the filters." : "Nothing has been posted here yet."}</span>
-            <Link className="text-link" to={type === "found" ? "/report?type=found" : "/report?type=lost"}>Report an Item <ArrowIcon /></Link>
+            {filtered ? <button className="button button-dark" type="button" onClick={() => setParams({}, { replace: true })}>Clear search &amp; filters</button> : null}
+            <Link className="text-link" to={type === "found" ? "/report?type=found" : "/report?type=lost"}>Report an item</Link>
           </div>
         ) : null}
         <div className="item-grid">
@@ -849,6 +1023,7 @@ function BrowsePage() {
 }
 
 function ReportPage() {
+  const { user } = useAuth();
   const [searchParams] = useSearchParams();
   const [type, setType] = useState(() => searchParams.get("type") === "found" ? "found" : "lost");
   const [step, setStep] = useState(0);
@@ -857,6 +1032,7 @@ function ReportPage() {
   const [photoError, setPhotoError] = useState("");
   const [error, setError] = useState("");
   const [created, setCreated] = useState(null);
+  const [reviewData, setReviewData] = useState(null);
   const [toastMessage, setToastMessage] = useState("");
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -867,20 +1043,6 @@ function ReportPage() {
   const photoInput = useRef(null);
   const videoElement = useRef(null);
   const cameraStream = useRef(null);
-
-  useEffect(() => {
-    if (!confirmOpen) return undefined;
-    function closeOnEscape(event) {
-      if (event.key === "Escape") setConfirmOpen(false);
-    }
-    window.addEventListener("keydown", closeOnEscape);
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    return () => {
-      window.removeEventListener("keydown", closeOnEscape);
-      document.body.style.overflow = previousOverflow;
-    };
-  }, [confirmOpen]);
 
   useEffect(() => {
     if (!photo) {
@@ -896,20 +1058,6 @@ function ReportPage() {
     if (cameraOpen && videoElement.current && cameraStream.current) {
       videoElement.current.srcObject = cameraStream.current;
     }
-  }, [cameraOpen]);
-
-  useEffect(() => {
-    if (!cameraOpen) return undefined;
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    function closeOnEscape(event) {
-      if (event.key === "Escape") closeCamera();
-    }
-    window.addEventListener("keydown", closeOnEscape);
-    return () => {
-      window.removeEventListener("keydown", closeOnEscape);
-      document.body.style.overflow = previousOverflow;
-    };
   }, [cameraOpen]);
 
   useEffect(() => () => {
@@ -1029,6 +1177,17 @@ function ReportPage() {
 
   function advanceReport(formElement) {
     if (isCurrentStepValid(formElement)) {
+      if (step === 1) {
+        const form = new FormData(formElement);
+        setReviewData({
+          category: form.get("category"),
+          title: form.get("title"),
+          description: form.get("description"),
+          location: form.get("location"),
+          eventDate: form.get("eventDate"),
+          publicContact: form.get("publicContact"),
+        });
+      }
       setStep((currentStep) => Math.min(currentStep + 1, 2));
     }
   }
@@ -1071,6 +1230,7 @@ function ReportPage() {
       currentForm.reset();
       setPhoto(null);
       setPhotoError("");
+      setReviewData(null);
       setStep(0);
     } catch (requestError) {
       setError(requestError.message);
@@ -1136,13 +1296,13 @@ function ReportPage() {
             </label>
             <button className="button button-light photo-camera-button" type="button" onClick={openCamera}>Take a photo with camera</button>
             {cameraOpen ? (
-              <div className="camera-panel" role="dialog" aria-modal="true" aria-label="Camera">
+              <ModalDialog ariaLabel="Camera" panelClassName="camera-panel" backdropClassName="camera-modal-backdrop" onDismiss={closeCamera}>
                 <video ref={videoElement} autoPlay playsInline muted aria-label="Live camera preview" onLoadedMetadata={() => setCameraReady(true)} />
                 <div className="camera-actions">
                   <button className="button button-dark" type="button" onClick={capturePhoto} disabled={!cameraReady}>Capture photo</button>
                   <button className="button button-light" type="button" onClick={closeCamera}>Close camera</button>
                 </div>
-              </div>
+              </ModalDialog>
             ) : null}
           </div>
           {photo ? (
@@ -1157,36 +1317,49 @@ function ReportPage() {
           <label>Date<input name="eventDate" type="date" required max={todayDate()} defaultValue={todayDate()} /></label>
         </section>
         <section className="report-step form-grid" data-report-step="2" hidden={step !== 2} aria-labelledby="report-step-public">
-          <h2 className="form-wide report-step-title" id="report-step-public">Choose what others can see</h2>
-          <p className="form-wide report-step-description">Your username is shown publicly. You can optionally add another public contact method.</p>
-          <label className="form-wide">Public contact method <span className="optional-label">(optional)</span><input name="publicContact" maxLength="254" placeholder="For example, a public username or campus contact" /></label>
-          <p className="privacy-note form-wide">Your username and optional public contact method will be visible to anyone who can view this listing.</p>
+          <h2 className="form-wide report-step-title" id="report-step-public">Review your report</h2>
+          <p className="form-wide report-step-description">Check the listing and the identity information that will be public.</p>
+          <dl className="report-review form-wide">
+            <div><dt>Report type</dt><dd>{type === "lost" ? "Lost item" : "Found item"}</dd></div>
+            <div><dt>Item</dt><dd>{reviewData?.title}</dd></div>
+            <div><dt>Category</dt><dd>{reviewData?.category}</dd></div>
+            <div><dt>Description</dt><dd>{reviewData?.description}</dd></div>
+            <div><dt>Location</dt><dd>{reviewData?.location}</dd></div>
+            <div><dt>Date</dt><dd>{reviewData?.eventDate}</dd></div>
+            <div><dt>Public username</dt><dd>{user?.username}</dd></div>
+            <div><dt>Public contact</dt><dd>{reviewData?.publicContact || "Not provided"}</dd></div>
+          </dl>
+          <label className="form-wide">Public contact method <span className="optional-label">(optional)</span><input name="publicContact" maxLength="254" placeholder="For example, a public username or campus contact" value={reviewData?.publicContact || ""} onChange={(event) => setReviewData((current) => ({ ...current, publicContact: event.target.value }))} /></label>
+          <p className="privacy-note form-wide">Your username and optional public contact are visible to anyone who can view the listing. Your account email is never published.</p>
         </section>
         <div className="report-step-actions">
           {step > 0 ? <button className="button button-light" type="button" onClick={() => setStep((currentStep) => currentStep - 1)}>Back</button> : <span />}
           {step < 2
             ? <button className="button button-dark" type="button" onClick={continueReport}>Continue <ArrowIcon /></button>
-            : <button className="button button-dark" type="submit" disabled={saving}>{saving ? "Publishing…" : "Publish Report"} <ArrowIcon /></button>}
+            : <button className="button button-dark" type="submit" disabled={saving}>{saving ? "Submitting…" : "Submit for moderator review"} <ArrowIcon /></button>}
         </div>
         <ErrorMessage>{error}</ErrorMessage>
       </form>
       {confirmOpen ? (
-        <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setConfirmOpen(false); }}>
-          <section className="feature-form confirmation-dialog modal-panel" role="dialog" aria-modal="true" aria-labelledby="report-confirm-title" aria-describedby="report-confirm-description">
-            <h2 id="report-confirm-title">Publish this report?</h2>
-            <p id="report-confirm-description">Your {type} item report will be submitted for moderator approval. Continue?</p>
-            <div className="confirmation-actions">
-              <button className="button button-light" type="button" autoFocus onClick={() => setConfirmOpen(false)}>Go back</button>
-              <button className="button button-dark" type="button" onClick={publishReport} disabled={saving}>Publish report</button>
-            </div>
-          </section>
-        </div>
+        <ModalDialog
+          ariaLabelledby="report-confirm-title"
+          ariaDescribedby="report-confirm-description"
+          panelClassName="feature-form confirmation-dialog"
+          onDismiss={() => setConfirmOpen(false)}
+        >
+          <h2 id="report-confirm-title">Submit this report?</h2>
+          <p id="report-confirm-description">Your {type} item report will remain pending until a moderator reviews it. The public details shown in the review will be visible when approved.</p>
+          <div className="confirmation-actions">
+            <button className="button button-light" type="button" data-autofocus onClick={() => setConfirmOpen(false)}>Go back</button>
+            <button className="button button-dark" type="button" onClick={publishReport} disabled={saving}>{saving ? "Submitting…" : "Submit for moderator review"}</button>
+          </div>
+        </ModalDialog>
       ) : null}
       {created ? (
         <section className="result-panel" aria-live="polite">
-          <SuccessMessage>Your report is pending moderator approval. You can manage it from My Reports while signed in.</SuccessMessage>
+          <SuccessMessage>Your report is pending moderator review.</SuccessMessage>
           <p className="privacy-note">Match suggestions will be available after moderator approval.</p>
-          <Link className="text-link" to="/manage">Manage your reports <ArrowIcon /></Link>
+          <Link className="text-link" to={`/manage?report=${encodeURIComponent(created.id)}`}>View this report in My Reports <ArrowIcon /></Link>
         </section>
       ) : null}
       <SuccessToast message={toastMessage} onClose={setToastMessage} />
@@ -1251,7 +1424,7 @@ function ManagedReport({ report }) {
   }
 
   return (
-    <article className="managed-card">
+    <article className="managed-card" id={`report-${item.id}`} tabIndex="-1">
       <div className="managed-heading">
         <div>
           <span className={`item-type ${item.type}`}>{item.type}</span>
@@ -1265,7 +1438,7 @@ function ManagedReport({ report }) {
             </button>
           ) : null}
           {item.status === "open" && item.moderation_status === "published" ? (
-            <button className="button button-light" type="button" disabled={saving} onClick={() => changeOwnerStatus("resolve")}>Mark resolved</button>
+            <button className="button button-dark" type="button" disabled={saving} onClick={() => changeOwnerStatus("resolve")}>Mark resolved</button>
           ) : null}
           {item.moderation_status !== "removed" ? (
             <button className="button button-light" type="button" disabled={saving} onClick={() => changeOwnerStatus("remove")}>Remove listing</button>
@@ -1311,6 +1484,7 @@ function ManagedReport({ report }) {
 
 function ManagePage() {
   const { user, loading: authLoading } = useAuth();
+  const [params] = useSearchParams();
   const [reports, setReports] = useState([]);
   const [warnings, setWarnings] = useState([]);
   const [error, setError] = useState("");
@@ -1376,6 +1550,14 @@ function ManagePage() {
     };
   }, [authLoading, user]);
 
+  useEffect(() => {
+    if (loading || !highlightedReportId) return;
+    const frame = window.requestAnimationFrame(() => {
+      document.getElementById(`report-${highlightedReportId}`)?.focus();
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [highlightedReportId, loading, reports]);
+
   return (
     <main className="feature-page page-width">
       <PageIntro label="Manage reports" description="You manage your listings. Moderators review posts and edits; use private chat to connect about an item.">Your Reports</PageIntro>
@@ -1419,6 +1601,7 @@ function ChatConversation({ conversation, onChanged }) {
   const [cameraReady, setCameraReady] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [reportChatOpen, setReportChatOpen] = useState(false);
+  const [blockConfirmOpen, setBlockConfirmOpen] = useState(false);
   const [reportReason, setReportReason] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -1485,32 +1668,6 @@ function ChatConversation({ conversation, onChanged }) {
       videoElement.current.srcObject = cameraStream.current;
     }
   }, [cameraOpen]);
-  useEffect(() => {
-    if (!cameraOpen) return undefined;
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    function closeOnEscape(event) {
-      if (event.key === "Escape") closeCamera();
-    }
-    window.addEventListener("keydown", closeOnEscape);
-    return () => {
-      window.removeEventListener("keydown", closeOnEscape);
-      document.body.style.overflow = previousOverflow;
-    };
-  }, [cameraOpen]);
-  useEffect(() => {
-    if (!settingsOpen) return undefined;
-    function closeOnEscape(event) {
-      if (event.key !== "Escape") return;
-      if (reportChatOpen) {
-        closeReportDialog();
-      } else {
-        setSettingsOpen(false);
-      }
-    }
-    window.addEventListener("keydown", closeOnEscape);
-    return () => window.removeEventListener("keydown", closeOnEscape);
-  }, [settingsOpen, reportChatOpen]);
   useEffect(() => () => {
     cameraRequest.current += 1;
     cameraStream.current?.getTracks().forEach((track) => track.stop());
@@ -1651,6 +1808,7 @@ function ChatConversation({ conversation, onChanged }) {
           : "This conversation was blocked.");
       setReportReason("");
       setReportChatOpen(false);
+      setBlockConfirmOpen(false);
       setSettingsOpen(false);
       await loadMessages();
       onChanged();
@@ -1731,27 +1889,34 @@ function ChatConversation({ conversation, onChanged }) {
               </button>
             </form>
             {cameraOpen ? (
-              <div className="camera-panel" role="dialog" aria-modal="true" aria-label="Chat camera">
+              <ModalDialog ariaLabel="Chat camera" panelClassName="camera-panel" backdropClassName="camera-modal-backdrop" onDismiss={closeCamera}>
                 <video ref={videoElement} autoPlay playsInline muted aria-label="Live camera preview" onLoadedMetadata={() => setCameraReady(true)} />
                 <div className="camera-actions">
                   <button className="button button-dark" type="button" onClick={capturePhoto} disabled={!cameraReady}>Capture photo</button>
                   <button className="button button-light" type="button" onClick={closeCamera}>Close camera</button>
                 </div>
-              </div>
+              </ModalDialog>
             ) : null}
           </footer>
-        ) : <p className="chat-blocked-note">This conversation is blocked.</p>}
+        ) : (
+          <div className="chat-blocked-note">
+            <b>This conversation is blocked.</b>
+            <span>You can’t send more messages. Return to all chats or browse another listing.</span>
+            <Link className="button button-light" to="/chats">Back to all chats</Link>
+          </div>
+        )}
       </section>
       {settingsOpen ? (
-        <div className="chat-details-overlay">
-          <button className="chat-details-backdrop" type="button" aria-label="Close conversation details" onClick={() => setSettingsOpen(false)} />
-          <aside
-            className="chat-details-sidebar"
-            id={`chat-details-${conversation.id}`}
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby={reportChatOpen ? `chat-report-title-${conversation.id}` : `chat-details-title-${conversation.id}`}
-          >
+        <ModalDialog
+          id={`chat-details-${conversation.id}`}
+          ariaLabelledby={reportChatOpen ? `chat-report-title-${conversation.id}` : `chat-details-title-${conversation.id}`}
+          panelClassName="chat-details-sidebar"
+          backdropClassName="chat-details-overlay"
+          onDismiss={() => {
+            if (reportChatOpen) closeReportDialog();
+            else setSettingsOpen(false);
+          }}
+        >
             {reportChatOpen ? (
               <section className="chat-report-sidebar-view">
                 <div className="chat-details-sidebar-header">
@@ -1809,13 +1974,26 @@ function ChatConversation({ conversation, onChanged }) {
                           >
                             Report chat
                           </button>
-                          <button className="button button-light" type="button" disabled={saving} onClick={() => performChatAction("block")}>Block participant</button>
+                          <button className="button button-light" type="button" disabled={saving} onClick={() => { setError(""); setNotice(""); setBlockConfirmOpen(true); }}>Block participant</button>
                         </>
                       ) : null}
+                      {blockConfirmOpen ? (
+                        <div className="chat-action-confirmation" role="group" aria-label="Confirm blocking participant">
+                          <b>Block this participant?</b>
+                          <span>You and this participant will no longer be able to send messages in this conversation.</span>
+                          <div className="chat-details-actions">
+                            <button className="button button-light" type="button" disabled={saving} onClick={() => setBlockConfirmOpen(false)}>Cancel</button>
+                            <button className="button button-dark" type="button" disabled={saving} onClick={() => performChatAction("block")}>{saving ? "Blocking…" : "Confirm block"}</button>
+                          </div>
+                        </div>
+                      ) : null}
                       {conversation.participant_role === "listing owner" && conversation.item_status === "open" ? (
-                        <button className="button button-dark" type="button" disabled={saving} onClick={() => performChatAction("resolve")}>
-                          {saving ? "Marking resolved…" : "Mark item as resolved"}
-                        </button>
+                        <>
+                          <p className="chat-resolution-note">Resolving changes this listing’s status for everyone and ends owner-side resolution actions.</p>
+                          <button className="button button-dark" type="button" disabled={saving} onClick={() => performChatAction("resolve")}>
+                            {saving ? "Marking resolved…" : "Mark item as resolved"}
+                          </button>
+                        </>
                       ) : null}
                     </div>
                   </section>
@@ -1824,8 +2002,7 @@ function ChatConversation({ conversation, onChanged }) {
                 <SuccessMessage>{notice}</SuccessMessage>
               </>
             )}
-          </aside>
-        </div>
+        </ModalDialog>
       ) : null}
     </main>
   );
@@ -1894,7 +2071,7 @@ function ChatsPage() {
     return (
       <main className="chat-page-fullscreen">
         <div className="chat-missing-thread">
-          <p>{error || "This conversation is not available in your Chats inbox."}</p>
+          <p>{error || "This conversation is unavailable. It may have been blocked, removed, or opened from another browser. Return to Chats to see conversations available to you."}</p>
           <Link className="button button-dark" to="/chats">Back to all chats</Link>
         </div>
       </main>
@@ -1944,6 +2121,7 @@ function ListingModerationCard({ item, onChanged }) {
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const [editing, setEditing] = useState(false);
+  const [message, setMessage] = useState("");
   const actions = item.moderation_status === "pending_review"
     ? [["approve", "Approve"], ["reject", "Disapprove"]]
     : item.moderation_status === "published"
@@ -1965,7 +2143,9 @@ function ListingModerationCard({ item, onChanged }) {
         body: JSON.stringify({ action, reason }),
       });
       setReason("");
-      onChanged();
+      const nextMessage = `Listing ${action === "approve" ? "approved" : action === "hide" ? "hidden" : "rejected"}.`;
+      setMessage(nextMessage);
+      onChanged(nextMessage);
     } catch (requestError) {
       setError(requestError.message);
     } finally {
@@ -2062,6 +2242,7 @@ function ListingModerationCard({ item, onChanged }) {
         </div>
       ) : null}
       <ErrorMessage>{error}</ErrorMessage>
+      <SuccessMessage>{message}</SuccessMessage>
     </article>
   );
 }
@@ -2069,6 +2250,7 @@ function ListingModerationCard({ item, onChanged }) {
 function RevisionModerationCard({ revision, onChanged }) {
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
+  const [message, setMessage] = useState("");
 
   async function moderate(action) {
     setSaving(true);
@@ -2078,7 +2260,9 @@ function RevisionModerationCard({ revision, onChanged }) {
         method: "PATCH",
         body: JSON.stringify({ action }),
       });
-      onChanged();
+      const nextMessage = `Edit ${action === "approve" ? "approved" : "rejected"}.`;
+      setMessage(nextMessage);
+      onChanged(nextMessage);
     } catch (requestError) {
       setError(requestError.message);
     } finally {
@@ -2103,6 +2287,7 @@ function RevisionModerationCard({ revision, onChanged }) {
         <button className="button button-dark" type="button" disabled={saving} onClick={() => moderate("approve")}>Approve edit</button>
       </div>
       <ErrorMessage>{error}</ErrorMessage>
+      <SuccessMessage>{message}</SuccessMessage>
     </article>
   );
 }
@@ -2111,6 +2296,7 @@ function ChatReportCard({ report, onChanged }) {
   const [messages, setMessages] = useState(null);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
+  const [message, setMessage] = useState("");
 
   async function viewConversation() {
     setError("");
@@ -2131,7 +2317,9 @@ function ChatReportCard({ report, onChanged }) {
         body: JSON.stringify({ action }),
       });
       setMessages(null);
-      onChanged();
+      const nextMessage = `Chat report ${action === "reviewed" ? "marked reviewed" : "dismissed"}.`;
+      setMessage(nextMessage);
+      onChanged(nextMessage);
     } catch (requestError) {
       setError(requestError.message);
     } finally {
@@ -2166,6 +2354,7 @@ function ChatReportCard({ report, onChanged }) {
         </div>
       )}
       <ErrorMessage>{error}</ErrorMessage>
+      <SuccessMessage>{message}</SuccessMessage>
     </article>
   );
 }
@@ -2173,6 +2362,7 @@ function ChatReportCard({ report, onChanged }) {
 function ListingReportCard({ report, onChanged }) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
 
   async function closeReport(action) {
     setSaving(true);
@@ -2182,7 +2372,9 @@ function ListingReportCard({ report, onChanged }) {
         method: "PATCH",
         body: JSON.stringify({ action }),
       });
-      onChanged();
+      const nextMessage = `Listing report ${action === "reviewed" ? "marked reviewed" : "dismissed"}.`;
+      setMessage(nextMessage);
+      onChanged(nextMessage);
     } catch (requestError) {
       setError(requestError.message);
     } finally {
@@ -2211,6 +2403,7 @@ function ListingReportCard({ report, onChanged }) {
         <button className="button button-dark" type="button" disabled={saving} onClick={() => closeReport("reviewed")}>Mark reviewed</button>
       </div>
       <ErrorMessage>{error}</ErrorMessage>
+      <SuccessMessage>{message}</SuccessMessage>
     </article>
   );
 }
@@ -2233,6 +2426,7 @@ function StaffDashboardPage() {
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const [refreshKey, setRefreshKey] = useState(0);
+  const [actionNotice, setActionNotice] = useState("");
 
   useEffect(() => {
     let active = true;
@@ -2295,7 +2489,10 @@ function StaffDashboardPage() {
     }
   }
 
-  const refresh = () => setRefreshKey((current) => current + 1);
+  const refresh = (message = "") => {
+    if (message) setActionNotice(message);
+    setRefreshKey((current) => current + 1);
+  };
   const dashboardTiles = [
     {
       key: "listings",
@@ -2344,8 +2541,8 @@ function StaffDashboardPage() {
           <button
             className={`admin-dashboard-tile${tab === tile.key ? " active" : ""}`}
             type="button"
-            role="tab"
-            aria-selected={tab === tile.key}
+            aria-pressed={tab === tile.key}
+            aria-label={`${tile.label}: ${tile.count}`}
             key={tile.key}
             onClick={() => setTab(tile.key)}
           >
@@ -2378,6 +2575,7 @@ function StaffDashboardPage() {
         </label>
       ) : null}
       <ErrorMessage>{error}</ErrorMessage>
+      <SuccessMessage>{actionNotice}</SuccessMessage>
       {loading ? <p className="empty-state">Loading moderation queue…</p> : null}
       {!loading && tab === "listings" ? (
         <div className="managed-list">
@@ -2408,7 +2606,7 @@ function StaffDashboardPage() {
 }
 
 function Footer() {
-  return <footer className="site-footer"><div className="page-width footer-inner"><Link className="brand" to="/"><span className="brand-mark">r<span>.</span></span><span>ReFound</span></Link><span className="footer-meta">Zamboanga Peninsula Polytechnic State University · Lost and found · <Link className="footer-link" to="/staff">Staff dashboard</Link></span></div></footer>;
+  return <footer className="site-footer"><div className="page-width footer-inner"><Link className="brand" to="/"><span className="brand-mark">r<span>.</span></span><span>ReFound</span></Link><span className="footer-meta">Zamboanga Peninsula Polytechnic State University · Lost and found</span></div></footer>;
 }
 
 function NotFoundPage() {
@@ -2487,7 +2685,7 @@ export default function App() {
     <>
       {!isFullScreenChat ? <Header /> : null}
       <Routes>
-        <Route path="/" element={<SignInPage />} />
+        <Route path="/" element={<BrowsePage />} />
         <Route path="/browse" element={<BrowsePage />} />
         <Route path="/report" element={<RequireAccountSignIn><ReportPage /></RequireAccountSignIn>} />
         <Route path="/manage" element={<ManagePage />} />

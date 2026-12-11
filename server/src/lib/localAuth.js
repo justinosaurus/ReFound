@@ -8,16 +8,17 @@ function createAccountSession(account) {
   const token = crypto.randomBytes(32).toString("base64url");
   const tokenHash = crypto.createHash("sha256").update(token).digest("hex");
   const expiresAt = Date.now() + sessionLifetime;
+  const user = {
+    uid: account.uid,
+    username: account.username,
+    email: account.email,
+    role: account.role,
+  };
   sessions.set(tokenHash, {
-    user: {
-      uid: account.uid,
-      username: account.username,
-      email: account.email,
-      role: account.role,
-    },
+    user,
     expiresAt,
   });
-  return { token, tokenHash, expiresAt };
+  return { token, tokenHash, expiresAt, user };
 }
 
 async function persistAccountSession(session) {

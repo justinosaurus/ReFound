@@ -37,7 +37,7 @@ test("optional account auth continues as a guest when there is no bearer token",
 
 test("optional account auth attaches a user for a valid local session", () => {
   const user = { uid: "account-1", username: "person", email: "person@example.com", role: "user" };
-  const { token } = createAccountSession(user);
+  const { token, user: sessionUser } = createAccountSession(user);
   const middleware = createOptionalAccountUser();
   const req = { get: () => `Bearer ${token}` };
   const res = response();
@@ -47,6 +47,7 @@ test("optional account auth attaches a user for a valid local session", () => {
 
   assert.equal(continued, true);
   assert.deepEqual(req.accountUser, user);
+  assert.deepEqual(sessionUser, user);
   revokeAccountSession(req.accountSessionTokenHash, { persistent: false });
 });
 
