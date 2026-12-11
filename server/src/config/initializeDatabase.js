@@ -20,6 +20,12 @@ async function initializeDatabase() {
   if (userProfileColumns.some((column) => column.COLUMN_NAME === "sex")) {
     await pool.query("ALTER TABLE user_profiles DROP COLUMN sex");
   }
+  if (userProfileColumns.some((column) => column.COLUMN_NAME === "firebase_uid") &&
+      !userProfileColumns.some((column) => column.COLUMN_NAME === "account_uid")) {
+    await pool.query(
+      "ALTER TABLE user_profiles CHANGE COLUMN firebase_uid account_uid VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL",
+    );
+  }
 
   await pool.query("DROP TABLE IF EXISTS user_suspensions");
 

@@ -144,11 +144,11 @@ router.get("/listing-reports", asyncHandler(async (_req, res) => {
   const [reports] = await pool.execute(
     `SELECT r.id, r.item_id, r.reason, r.created_at, i.title, i.type, i.category, i.location,
             i.description, i.photo_url, i.moderation_status, i.owner_uid,
-            reporter_profile.firebase_uid AS reporter_uid
+            reporter_profile.account_uid AS reporter_uid
      FROM listing_reports r JOIN items i ON i.id = r.item_id
      LEFT JOIN user_profiles reporter_profile
        ON r.reporter_kind = 'account'
-       AND SHA2(reporter_profile.firebase_uid, 256) = r.reporter_key_hash
+       AND SHA2(reporter_profile.account_uid, 256) = r.reporter_key_hash
      WHERE r.status = 'open' ORDER BY r.created_at DESC LIMIT 200`,
   );
   res.json({

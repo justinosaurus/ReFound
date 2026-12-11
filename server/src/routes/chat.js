@@ -7,14 +7,14 @@ const { photoUpload, validPhoto } = require("../lib/photoUpload");
 const resolveItem = require("../lib/resolveItem");
 const { loadAccountProfiles } = require("../lib/userProfiles");
 const { requireStaff } = require("./staffAuth");
-const { optionalFirebaseUser } = require("../lib/firebaseAuth");
+const { optionalAccountUser } = require("../lib/localAuth");
 
 const router = express.Router();
 const guestCookieName = "refound_guest";
 const messageLimits = new Map();
 router.use((req, res, next) => {
   if (req.path.startsWith("/moderation/")) return next();
-  return optionalFirebaseUser(req, res, next);
+  return optionalAccountUser(req, res, next);
 });
 
 function asyncHandler(handler) {
@@ -79,11 +79,11 @@ function guestIdentity(req, res) {
 }
 
 function chatIdentity(req, res) {
-  if (req.firebaseUser) {
+  if (req.accountUser) {
     return {
       kind: "account",
-      key: `account:${hash(req.firebaseUser.uid)}`,
-      keyHash: hash(req.firebaseUser.uid),
+      key: `account:${hash(req.accountUser.uid)}`,
+      keyHash: hash(req.accountUser.uid),
     };
   }
   const guest = guestIdentity(req, res);
@@ -285,12 +285,12 @@ router.post("/conversations/:id/resolve", asyncHandler(async (req, res) => {
 router.get("/moderation/reports", requireStaff, asyncHandler(async (req, res) => {
   const [reports] = await pool.execute(
     `SELECT r.id, r.conversation_id, r.reason, r.status, r.created_at, c.item_id, i.title,
-            i.owner_uid, reporter_profile.firebase_uid AS reporter_uid
+            i.owner_uid, reporter_profile.account_uid AS reporter_uid
      FROM chat_reports r JOIN chat_conversations c ON c.id = r.conversation_id
      JOIN items i ON i.id = c.item_id
      LEFT JOIN user_profiles reporter_profile
        ON r.reporter_kind = 'account'
-       AND SHA2(reporter_profile.firebase_uid, 256) = r.reporter_key_hash
+       AND SHA2(reporter_profile.account_uid, 256) = r.reporter_key_hash
      WHERE r.status = 'open' ORDER BY r.created_at DESC LIMIT 200`,
   );
   const conversationIds = reports.map((report) => report.conversation_id);
@@ -298,11 +298,11 @@ router.get("/moderation/reports", requireStaff, asyncHandler(async (req, res) =>
   if (conversationIds.length) {
     const placeholders = conversationIds.map(() => "?").join(", ");
     const [rows] = await pool.execute(
-      `SELECT cp.conversation_id, p.firebase_uid
+      `SELECT cp.conversation_id, p.account_uid
        FROM chat_participants cp
        JOIN user_profiles p
          ON cp.participant_kind = 'account'
-         AND SHA2(p.firebase_uid, 256) = cp.participant_key_hash
+         AND SHA2(p.account_uid, 256) = cp.participant_key_hash
        WHERE cp.conversation_id IN (${placeholders})`,
       conversationIds,
     );
@@ -310,13 +310,13 @@ router.get("/moderation/reports", requireStaff, asyncHandler(async (req, res) =>
   }
   const profileUids = [
     ...reports.flatMap((report) => [report.owner_uid, report.reporter_uid]),
-    ...participants.map((participant) => participant.firebase_uid),
+    ...participants.map((participant) => participant.account_uid),
   ];
   const profilesByUid = await loadAccountProfiles(profileUids);
   const participantsByConversation = new Map();
   for (const participant of participants) {
     const accounts = participantsByConversation.get(participant.conversation_id) || [];
-    const profile = profilesByUid.get(participant.firebase_uid);
+    const profile = profilesByUid.get(participant.account_uid);
     if (profile) accounts.push(profile);
     participantsByConversation.set(participant.conversation_id, accounts);
   }

@@ -1,9 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { createUserWithEmailAndPassword, reload, sendEmailVerification, sendPasswordResetEmail, signInWithEmailAndPassword, signOut, updateProfile } from "firebase/auth";
 import { Link, Navigate, NavLink, Route, Routes, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 
-import { useAuth } from "./auth/AuthContext.jsx";
-import { auth, firebaseAuthorizationHeader } from "./firebase.js";
+import { localAuthorizationHeader, useAuth } from "./auth/AuthContext.jsx";
 import "./features.css";
 
 const apiUrl = (import.meta.env.VITE_API_URL || "/api").replace(/\/$/, "");
@@ -27,13 +25,12 @@ function todayDate() {
 }
 
 async function apiRequest(path, options = {}) {
-  const firebaseHeaders = await firebaseAuthorizationHeader();
   const response = await fetch(`${apiUrl}${path}`, {
     ...options,
     credentials: "include",
     headers: {
       ...(options.body && !(options.body instanceof FormData) ? { "Content-Type": "application/json" } : {}),
-      ...firebaseHeaders,
+      ...localAuthorizationHeader(),
       ...options.headers,
     },
   });
@@ -198,7 +195,7 @@ function Header() {
   async function handleSignOut() {
     setAuthError("");
     try {
-      await signOut(auth);
+      await signOut();
       setAccountOpen(false);
     } catch (error) {
       setAuthError(error.message || "Could not sign out.");
@@ -238,7 +235,7 @@ function Header() {
               <AccountIcon />
               <div>
                 <b>{user.email}</b>
-                <span>{user.emailVerified ? "Email verified" : "Email not verified"}</span>
+                <span>Local account</span>
               </div>
             </div>
             <button className="button button-dark account-sign-out" type="button" onClick={handleSignOut}>Sign out</button>
@@ -385,69 +382,30 @@ function ModerationAccountDetails({ profile, label }) {
       {profile ? (
         <>
           <span>Name: {[profile.firstName, profile.lastName].filter(Boolean).join(" ") || "Not provided"}</span>
-          <span>Email: {profile.email || "Not available"} · {profile.emailVerified ? "Verified" : "Not verified"}</span>
+          <span>Email: {profile.email || "Not available"}</span>
         </>
       ) : <span>No linked account profile.</span>}
     </section>
   );
 }
 
-function authErrorMessage(error) {
-  const messages = {
-    "auth/email-already-in-use": "An account already uses this email. Sign in instead.",
-    "auth/invalid-credential": "The email or password is incorrect.",
-    "auth/invalid-email": "Enter a valid email address.",
-    "auth/operation-not-allowed": "This sign-in method is not enabled in Firebase Authentication.",
-    "auth/too-many-requests": "Too many attempts. Please wait a moment and try again.",
-    "auth/weak-password": "Choose a stronger password.",
-    "auth/unauthorized-domain": "This website domain is not authorized in Firebase Authentication.",
-  };
-  return messages[error.code] || error.message || "Authentication failed. Please try again.";
-}
-
 function SignInPage() {
-  const { user, configured, loading, error: stateError } = useAuth();
+  const { user, loading, error: stateError, login, register } = useAuth();
   const navigate = useNavigate();
   const [creatingAccount, setCreatingAccount] = useState(false);
-  const [resettingPassword, setResettingPassword] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [guestConfirmationOpen, setGuestConfirmationOpen] = useState(false);
   const [email, setEmail] = useState("");
   const [firstName, setFirstName] = useState("");
   const [lastName, setLastName] = useState("");
-  const [profileSaved, setProfileSaved] = useState(true);
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [error, setError] = useState("");
-  const [message, setMessage] = useState("");
   const destination = "/browse";
 
-  async function saveProfile(targetUser = auth.currentUser) {
-    if (!targetUser) throw new Error("Sign in to save your account details.");
-    const profile = { firstName: firstName.trim(), lastName: lastName.trim() };
-    await updateProfile(targetUser, { displayName: `${profile.firstName} ${profile.lastName}` });
-    await apiRequest("/profile", {
-      method: "PUT",
-      body: JSON.stringify(profile),
-    });
-    setProfileSaved(true);
-  }
-
-  async function saveProfileAndSendVerification() {
-    setError("");
-    setMessage("");
-    try {
-      await saveProfile();
-      await sendEmailVerification(auth.currentUser);
-      setMessage(`Verification email sent to ${auth.currentUser.email}. Check your inbox and spam/junk folder, then open the link to verify your account.`);
-    } catch (authError) {
-      setError(authErrorMessage(authError));
-    }
-  }
-
   useEffect(() => {
-    if (!loading && user?.emailVerified) navigate(destination, { replace: true });
+    if (!loading && user) navigate(destination, { replace: true });
   }, [destination, loading, navigate, user]);
 
   useEffect(() => {
@@ -462,71 +420,24 @@ function SignInPage() {
   async function submitPassword(event) {
     event.preventDefault();
     setError("");
-    setMessage("");
     try {
-      if (resettingPassword) {
-        await sendPasswordResetEmail(auth, email.trim());
-        setMessage("If an account exists for that email, a password reset link has been sent.");
-        return;
-      }
       if (creatingAccount) {
         if (password !== confirmPassword) {
           setError("Passwords do not match.");
           return;
         }
-        const credential = await createUserWithEmailAndPassword(auth, email.trim(), password);
-        setProfileSaved(false);
-        await saveProfile(credential.user);
-        await sendEmailVerification(credential.user);
-        await signOut(auth);
-        setCreatingAccount(false);
-        setConfirmPassword("");
-        setMessage(`Verification email sent to ${credential.user.email}. Check your inbox and spam/junk folder, then open the link to verify your account.`);
-        return;
-      }
-      const credential = await signInWithEmailAndPassword(auth, email.trim(), password);
-      if (!credential.user.emailVerified) {
-        setError("Verify your email address before using your account. You can resend the verification email below.");
-        return;
+        await register({
+          email: email.trim(),
+          password,
+          firstName: firstName.trim(),
+          lastName: lastName.trim(),
+        });
+      } else {
+        await login(email.trim(), password);
       }
       navigate(destination, { replace: true });
     } catch (authError) {
-      if (resettingPassword && authError.code === "auth/user-not-found") {
-        setMessage("If an account exists for that email, a password reset link has been sent.");
-        return;
-      }
-      setError(authErrorMessage(authError));
-    }
-  }
-
-  async function resendVerificationEmail() {
-    setError("");
-    setMessage("");
-    try {
-      if (!auth.currentUser) throw new Error("Sign in to the account that needs verification first.");
-      if (!profileSaved) await saveProfile();
-      await sendEmailVerification(auth.currentUser);
-      setMessage(`Verification email sent to ${auth.currentUser.email}. Check your inbox and spam/junk folder, then open the link to verify your account.`);
-    } catch (authError) {
-      setError(authErrorMessage(authError));
-    }
-  }
-
-  async function checkEmailVerification() {
-    setError("");
-    setMessage("");
-    try {
-      if (!auth.currentUser) throw new Error("Sign in to the account that needs verification first.");
-      if (!profileSaved) await saveProfile();
-      await reload(auth.currentUser);
-      if (!auth.currentUser.emailVerified) {
-        setError("Your email is not verified yet. Open the link in your inbox, then try again.");
-        return;
-      }
-      await auth.currentUser.getIdToken(true);
-      navigate(destination, { replace: true });
-    } catch (authError) {
-      setError(authErrorMessage(authError));
+      setError(authError.message || "Authentication failed. Please try again.");
     }
   }
 
@@ -536,86 +447,55 @@ function SignInPage() {
         Sign in to ReFound
       </PageIntro>
       <section className="feature-form auth-form">
-        {!configured ? <ErrorMessage>Firebase web app configuration is missing. Add the VITE_FIREBASE values to client/.env.local.</ErrorMessage> : null}
         <ErrorMessage>{stateError || error}</ErrorMessage>
-        <SuccessMessage className={message.startsWith("Verification email sent") ? "email-sent-message" : ""}>{message}</SuccessMessage>
-        {user && !user.emailVerified ? (
-          <section className="verification-panel" aria-labelledby="verification-title">
-            <h2 id="verification-title">Verify your email</h2>
-            <p>Send a verification link to <b>{user.email}</b>, then open it from your inbox before posting or managing reports. Check your spam/junk folder if it doesn’t arrive.</p>
-            {!profileSaved ? (
-              <div className="verification-profile-fields">
-                <RegistrationProfileFields
-                  firstName={firstName}
-                  lastName={lastName}
-                  onFirstNameChange={setFirstName}
-                  onLastNameChange={setLastName}
-                />
-                <p className="privacy-note">These details are private to the moderation team and won’t appear on public listings.</p>
-                <button className="button button-dark" type="button" onClick={saveProfileAndSendVerification}>Save details and send verification email</button>
-              </div>
-            ) : null}
-            <div className="verification-actions">
-              <button className="button button-dark" type="button" onClick={checkEmailVerification}>I’ve verified my email</button>
-              <button className="button button-light" type="button" onClick={resendVerificationEmail}>Resend verification email</button>
-              <button className="text-button" type="button" onClick={() => signOut(auth).catch((authError) => setError(authErrorMessage(authError)))}>Sign out</button>
-            </div>
-          </section>
-        ) : (
-          <>
-            <form onSubmit={submitPassword}>
-              <label>Email address
-                <input type="email" autoComplete="email" placeholder="example@email.com" required maxLength="254" value={email} onChange={(event) => setEmail(event.target.value)} />
-              </label>
-              {resettingPassword ? (
-                <>
-                  <p className="privacy-note">If there’s an account for this email, Firebase will send a password reset link.</p>
-                  <button className="button button-dark" type="submit" disabled={!configured || loading}>Send reset link</button>
-                  <button className="text-button" type="button" onClick={() => { setResettingPassword(false); setError(""); setMessage(""); }}>Back to sign in</button>
-                </>
-              ) : (
-                <>
-                  {creatingAccount ? (
-                    <>
-                      <RegistrationProfileFields
-                        firstName={firstName}
-                        lastName={lastName}
-                        onFirstNameChange={setFirstName}
-                        onLastNameChange={setLastName}
-                      />
-                      <p className="privacy-note">Your name is visible only to the moderation team and won’t appear on public listings.</p>
-                    </>
-                  ) : null}
-                  <label>Password
-                    <span className="password-field">
-                      <input type={showPassword ? "text" : "password"} autoComplete={creatingAccount ? "new-password" : "current-password"} placeholder="Password" required minLength="6" maxLength="128" value={password} onChange={(event) => setPassword(event.target.value)} />
-                      <button className="password-toggle" type="button" onClick={() => setShowPassword((visible) => !visible)} aria-label={showPassword ? "Hide password" : "Show password"} aria-pressed={showPassword} title={showPassword ? "Hide password" : "Show password"}>
-                        <EyeIcon off={showPassword} />
-                      </button>
-                    </span>
-                  </label>
-                  {creatingAccount ? (
-                    <label>Confirm password
-                      <span className="password-field">
-                        <input type={showConfirmPassword ? "text" : "password"} autoComplete="new-password" placeholder="Confirm password" required minLength="6" maxLength="128" value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} />
-                        <button className="password-toggle" type="button" onClick={() => setShowConfirmPassword((visible) => !visible)} aria-label={showConfirmPassword ? "Hide password" : "Show password"} aria-pressed={showConfirmPassword} title={showConfirmPassword ? "Hide password" : "Show password"}>
-                          <EyeIcon off={showConfirmPassword} />
-                        </button>
-                      </span>
-                    </label>
-                  ) : null}
-                  <button className="button button-dark" type="submit" disabled={!configured || loading}>
-                    {creatingAccount ? "Create account" : "Sign in"}
-                  </button>
-                  {!creatingAccount ? <button className="text-button" type="button" onClick={() => { setResettingPassword(true); setError(""); setMessage(""); }}>Forgot password?</button> : null}
-                  <button className="text-button" type="button" onClick={() => { setCreatingAccount(!creatingAccount); setConfirmPassword(""); setError(""); setMessage(""); }}>
-                    {creatingAccount ? "Already have an account? Sign in" : "New to ReFound? Create an account"}
-                  </button>
-                </>
-              )}
-            </form>
-          </>
-        )}
+        <form onSubmit={submitPassword}>
+          <label>Email address
+            <input type="email" autoComplete="email" placeholder="example@email.com" required maxLength="254" value={email} onChange={(event) => setEmail(event.target.value)} />
+          </label>
+          {creatingAccount ? (
+            <>
+              <RegistrationProfileFields
+                firstName={firstName}
+                lastName={lastName}
+                onFirstNameChange={setFirstName}
+                onLastNameChange={setLastName}
+              />
+              <p className="privacy-note">Your name is visible only to the moderation team and won’t appear on public listings.</p>
+            </>
+          ) : null}
+          <label>Password
+            <span className="password-field">
+              <input type={showPassword ? "text" : "password"} autoComplete={creatingAccount ? "new-password" : "current-password"} placeholder="Password" required minLength="6" maxLength="128" value={password} onChange={(event) => setPassword(event.target.value)} />
+              <button className="password-toggle" type="button" onClick={() => setShowPassword((visible) => !visible)} aria-label={showPassword ? "Hide password" : "Show password"} aria-pressed={showPassword} title={showPassword ? "Hide password" : "Show password"}>
+                <EyeIcon off={showPassword} />
+              </button>
+            </span>
+          </label>
+          {creatingAccount ? (
+            <label>Confirm password
+              <span className="password-field">
+                <input type={showConfirmPassword ? "text" : "password"} autoComplete="new-password" placeholder="Confirm password" required minLength="6" maxLength="128" value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} />
+                <button className="password-toggle" type="button" onClick={() => setShowConfirmPassword((visible) => !visible)} aria-label={showConfirmPassword ? "Hide password" : "Show password"} aria-pressed={showConfirmPassword} title={showConfirmPassword ? "Hide password" : "Show password"}>
+                  <EyeIcon off={showConfirmPassword} />
+                </button>
+              </span>
+            </label>
+          ) : null}
+          <button className="button button-dark" type="submit" disabled={loading}>
+            {creatingAccount ? "Create account" : "Sign in"}
+          </button>
+          {!creatingAccount ? (
+            <>
+              <button className="text-button" type="button" disabled title="Password recovery is unavailable in the offline demo" aria-label="Forgot password? Password recovery is unavailable in the offline demo">
+                Forgot password?
+              </button>
+              <p className="privacy-note">Password recovery is unavailable in the offline demo.</p>
+            </>
+          ) : null}
+          <button className="text-button" type="button" onClick={() => { setCreatingAccount(!creatingAccount); setConfirmPassword(""); setError(""); }}>
+            {creatingAccount ? "Already have an account? Sign in" : "New to ReFound? Create an account"}
+          </button>
+        </form>
       </section>
       {!loading && !user ? (
         <div className="guest-entry-actions">
@@ -638,11 +518,11 @@ function SignInPage() {
   );
 }
 
-function RequireFirebaseSignIn({ children }) {
+function RequireAccountSignIn({ children }) {
   const { user, loading } = useAuth();
   const location = useLocation();
   if (loading) return <main className="feature-page page-width"><p>Checking sign-in…</p></main>;
-  if (!user || !user.emailVerified) return <Navigate to="/sign-in" replace state={{ from: location }} />;
+  if (!user) return <Navigate to="/sign-in" replace state={{ from: location }} />;
   return children;
 }
 
@@ -2478,7 +2358,7 @@ export default function App() {
       <Routes>
         <Route path="/" element={<SignInPage />} />
         <Route path="/browse" element={<BrowsePage />} />
-        <Route path="/report" element={<RequireFirebaseSignIn><ReportPage /></RequireFirebaseSignIn>} />
+        <Route path="/report" element={<RequireAccountSignIn><ReportPage /></RequireAccountSignIn>} />
         <Route path="/manage" element={<ManagePage />} />
         <Route path="/chats" element={<ChatsPage />} />
         <Route path="/sign-in" element={<SignInPage />} />

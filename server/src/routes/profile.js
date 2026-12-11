@@ -1,6 +1,6 @@
 const express = require("express");
 const pool = require("../config/db");
-const { optionalFirebaseUser } = require("../lib/firebaseAuth");
+const { requireAccountUser } = require("../lib/localAuth");
 
 const router = express.Router();
 
@@ -21,24 +21,19 @@ function requiredText(value, field, maxLength) {
   return value.trim();
 }
 
-router.put("/", optionalFirebaseUser, asyncHandler(async (req, res) => {
-  if (!req.firebaseUser) throw invalid("Sign in to save your account details.", 401);
+router.put("/", requireAccountUser, asyncHandler(async (req, res) => {
   if (!req.body || typeof req.body !== "object" || Array.isArray(req.body)) {
     throw invalid("Request body must be a JSON object.");
   }
-  if (typeof req.firebaseUser.email !== "string" || !req.firebaseUser.email) {
-    throw invalid("A valid email address is required for this account.");
-  }
-
   const firstName = requiredText(req.body.firstName, "First name", 80);
   const lastName = requiredText(req.body.lastName, "Last name", 80);
 
   await pool.execute(
-    `INSERT INTO user_profiles (firebase_uid, first_name, last_name)
+    `INSERT INTO user_profiles (account_uid, first_name, last_name)
      VALUES (?, ?, ?)
      ON DUPLICATE KEY UPDATE first_name = VALUES(first_name),
        last_name = VALUES(last_name)`,
-    [req.firebaseUser.uid, firstName, lastName],
+    [req.accountUser.uid, firstName, lastName],
   );
   res.json({ profile: { firstName, lastName } });
 }));

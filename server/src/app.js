@@ -2,6 +2,7 @@ const express = require("express");
 const cors = require("cors");
 const path = require("node:path");
 const healthRouter = require("./routes/health");
+const authRouter = require("./routes/auth");
 const itemsRouter = require("./routes/items");
 const manageRouter = require("./routes/manage");
 const profileRouter = require("./routes/profile");
@@ -21,6 +22,7 @@ app.use(
 app.use("/uploads", express.static(uploadsDirectory, { dotfiles: "deny", index: false, maxAge: "1d" }));
 app.use(express.json({ limit: "32kb" }));
 app.use("/api/health", healthRouter);
+app.use("/api/auth", authRouter);
 app.use("/api/items", itemsRouter);
 app.use("/api/manage", manageRouter);
 app.use("/api/profile", profileRouter);

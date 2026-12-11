@@ -5,10 +5,7 @@ const path = require("node:path");
 const pool = require("../config/db");
 const { photoUpload, validPhoto } = require("../lib/photoUpload");
 const { scoreMatch } = require("../lib/matching");
-const {
-  optionalFirebaseUser,
-  requireFirebaseUser,
-} = require("../lib/firebaseAuth");
+const { optionalAccountUser, requireAccountUser } = require("../lib/localAuth");
 const { isItemCategory } = require("../lib/itemCategories");
 
 const router = express.Router();
@@ -96,7 +93,7 @@ router.get("/", asyncHandler(async (req, res) => {
   res.json({ items });
 }));
 
-router.post("/", requireFirebaseUser, photoUpload.single("photo"), asyncHandler(async (req, res) => {
+router.post("/", requireAccountUser, photoUpload.single("photo"), asyncHandler(async (req, res) => {
   let itemCreated = false;
   try {
     const body = bodyObject(req);
@@ -123,7 +120,7 @@ router.post("/", requireFirebaseUser, photoUpload.single("photo"), asyncHandler(
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         body.type, title, description, category, location, body.eventDate, contactName, contactEmail,
-        req.firebaseUser.uid, photoUrl, tokenHash, publicName, publicContact, "pending_review", "open",
+        req.accountUser.uid, photoUrl, tokenHash, publicName, publicContact, "pending_review", "open",
       ],
     );
     itemCreated = true;
@@ -158,7 +155,7 @@ router.get("/:id/matches", asyncHandler(async (req, res) => {
   res.json({ matches });
 }));
 
-router.post("/:id/report", optionalFirebaseUser, asyncHandler(async (req, res) => {
+router.post("/:id/report", optionalAccountUser, asyncHandler(async (req, res) => {
   if (listingReportRateLimited(req, res)) return;
   const id = parseId(req.params.id);
   if (!id) throw invalid("Item ID is invalid.");
@@ -168,8 +165,8 @@ router.post("/:id/report", optionalFirebaseUser, asyncHandler(async (req, res) =
     [id],
   );
   if (!items.length) return res.status(404).json({ error: "Published listing not found." });
-  const reporterKind = req.firebaseUser ? "account" : "guest";
-  const reporterKey = req.firebaseUser ? req.firebaseUser.uid : crypto.randomBytes(32).toString("base64url");
+  const reporterKind = req.accountUser ? "account" : "guest";
+  const reporterKey = req.accountUser ? req.accountUser.uid : crypto.randomBytes(32).toString("base64url");
   await pool.execute(
     "INSERT INTO listing_reports (item_id, reporter_kind, reporter_key_hash, reason) VALUES (?, ?, ?, ?)",
     [id, reporterKind, crypto.createHash("sha256").update(reporterKey).digest("hex"), reason],

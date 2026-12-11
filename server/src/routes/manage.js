@@ -1,16 +1,12 @@
 const express = require("express");
 const pool = require("../config/db");
-const {
-  optionalFirebaseUser,
-  requireFirebaseUser,
-  requireVerifiedEmailIfPresent,
-} = require("../lib/firebaseAuth");
+const { optionalAccountUser, requireAccountUser } = require("../lib/localAuth");
 const { canManageItem } = require("../lib/managementAuthorization");
 const { isItemCategory } = require("../lib/itemCategories");
 const resolveItem = require("../lib/resolveItem");
 
 const router = express.Router();
-router.use(optionalFirebaseUser, requireVerifiedEmailIfPresent);
+router.use(optionalAccountUser);
 
 function asyncHandler(handler) {
   return (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
@@ -32,7 +28,7 @@ async function findManagedItem(id, token, req) {
   );
   const item = items[0];
   if (!item) return null;
-  if (!canManageItem(item, req.firebaseUser, token)) return null;
+  if (!canManageItem(item, req.accountUser, token)) return null;
   delete item.owner_uid;
   delete item.management_token_hash;
   return item;
@@ -165,23 +161,23 @@ router.patch("/:id/remove", asyncHandler(async (req, res) => {
   res.json({ item: { id, moderation_status: "removed" } });
 }));
 
-router.get("/moderation", requireFirebaseUser, asyncHandler(async (req, res) => {
+router.get("/moderation", requireAccountUser, asyncHandler(async (req, res) => {
   const [warnings] = await pool.execute(
     `SELECT reason, created_at
      FROM moderation_actions
      WHERE target_type = 'user' AND BINARY target_id = BINARY ? AND action = 'warn'
      ORDER BY created_at DESC LIMIT 20`,
-    [req.firebaseUser.uid],
+    [req.accountUser.uid],
   );
   res.json({ warnings });
 }));
 
-router.get("/owned", requireFirebaseUser, asyncHandler(async (req, res) => {
+router.get("/owned", requireAccountUser, asyncHandler(async (req, res) => {
   const [items] = await pool.execute(
     `SELECT id, type, title, description, category, location, event_date, status, photo_url,
             contact_name, contact_email, public_name, public_contact, moderation_status, moderation_reason, created_at
      FROM items WHERE BINARY owner_uid = BINARY ? ORDER BY created_at DESC LIMIT 300`,
-    [req.firebaseUser.uid],
+     [req.accountUser.uid],
   );
   res.json({ items: (await attachLatestRevisions(items)).map((item) => ({ item })) });
 }));
