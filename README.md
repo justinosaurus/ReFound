@@ -3,14 +3,24 @@
 **Group Members:**
 - Rayandayan, Justine R.
 - Jereza, Robert S.
-
-**Non-cooperative/Non-responsive:**
 - Sarabi, Aldemhar Khan F.
 - Macaumbos Jr, Sadjid E.
 - Arique, Enrico Nillo V.
 
-**Didn't even bother to send a full name for the readme:**
+**Non-cooperative/Non-responsive:**
 - Balnig, Angel D.
+
+## Member Roles
+
+- **Project Managerr:** Rayandayan, Justine R.
+- **Frontend Developer:** Jereza, Robert S.
+- **Backend Developer:** Copilot
+- **Database Administrator:** ChatGPT
+- **Emotional Support Specialist:** Sarabi, Aldemhar Khan F.
+- **Quality Control Officer:** Macaumbos Jr, Sadjid E.
+- **Tester:** Arique, Enrico Nillo V.
+- **Extinct:** Balnig, Angel D.
+
 
 
 ## ReFound
