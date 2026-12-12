@@ -6,6 +6,7 @@ const { isItemCategory } = require("../lib/itemCategories");
 const resolveItem = require("../lib/resolveItem");
 const reopenItem = require("../lib/reopenItem");
 const deleteItem = require("../lib/deleteItem");
+const chatEvents = require("../lib/chatEvents");
 
 const router = express.Router();
 router.use(optionalAccountUser);
@@ -143,6 +144,7 @@ router.patch("/:id/resolve", asyncHandler(async (req, res) => {
     return resolveItem(connection, id);
   });
   if (!result) return res.status(409).json({ error: "Only an open published listing can be marked resolved." });
+  chatEvents.publish(await chatEvents.chatKeysForItem(pool, id), { type: "listing", itemId: id });
   res.json({ item: { id, status: "resolved" } });
 }));
 
@@ -153,6 +155,7 @@ router.patch("/:id/reopen", asyncHandler(async (req, res) => {
   if (!item) return res.status(404).json({ error: "Managed item not found." });
   const result = await transaction((connection) => reopenItem(connection, id));
   if (!result) return res.status(409).json({ error: "Only a resolved published listing can be reopened." });
+  chatEvents.publish(await chatEvents.chatKeysForItem(pool, id), { type: "listing", itemId: id });
   res.json({ item: { id, status: "open" } });
 }));
 
@@ -161,8 +164,10 @@ router.delete("/:id", asyncHandler(async (req, res) => {
   if (!id) throw invalid("Item ID is invalid.");
   const item = await findManagedItem(id, req.get("x-management-token"), req);
   if (!item) return res.status(404).json({ error: "Managed item not found." });
+  const chatKeys = await chatEvents.chatKeysForItem(pool, id);
   const deleted = await transaction((connection) => deleteItem(connection, id));
   if (!deleted) return res.status(404).json({ error: "Managed item not found." });
+  chatEvents.publish(chatKeys, { type: "listing", itemId: id });
   res.status(204).end();
 }));
 

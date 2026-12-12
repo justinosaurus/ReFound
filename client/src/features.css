@@ -1305,3 +1305,107 @@ html { scrollbar-width: thin; scrollbar-color: var(--maroon-700) transparent; }
 .password-toggle:active { transform: translateY(-50%) scale(.92); }
 .password-toggle[aria-pressed="true"] { background: var(--maroon-800); color: var(--gold-400); }
 .password-toggle[aria-pressed="true"]:hover { background: var(--maroon-900); }
+
+
+/* ---------- Browse & listing card refinements ---------- */
+
+/* Consistent card rhythm: long descriptions collapse behind "Read more" */
+.item-description.clamped { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+.item-card .read-more { align-self: flex-start; margin: -8px 0 12px; }
+.item-card h2 { overflow-wrap: anywhere; }
+
+/* Photo affordance: make the enlarge/collapse action visible without hovering */
+.item-card .item-photo-button { position: relative; }
+.item-card .item-photo-button::after {
+  content: "Enlarge"; position: absolute; right: 8px; bottom: 8px; padding: 3px 10px; border-radius: 999px;
+  background: rgb(31 8 12 / 72%); color: #fff; font-size: 11px; font-weight: 800; pointer-events: none;
+}
+.item-card .item-photo-button.expanded::after { content: "Collapse"; }
+
+/* Secondary action stays quiet so "Chat privately" remains the clear primary action */
+.item-card .report-toggle { min-height: 44px; margin-top: 8px; padding: 10px 2px; color: var(--muted); font-weight: 700; }
+.item-card .report-toggle:hover { color: var(--maroon-900); transform: none; }
+.item-card .item-actions .button:disabled,
+.item-card .listing-report-form .button:disabled { cursor: progress; opacity: .7; }
+.item-card small { font-size: 12px; }
+.item-card .public-contact-note { padding-top: 12px; border-top: 1px dashed var(--line); }
+
+/* Explains why the user's own listings are missing from the public list */
+.own-listings-note { margin: -4px 2px 16px; color: var(--muted); font-size: 13px; line-height: 1.5; }
+.own-listings-note .text-link { font-weight: 800; }
+
+/* Loading placeholders (same footprint as a real card, so nothing jumps) */
+.item-card-skeleton { gap: 12px; min-height: 360px; pointer-events: none; }
+.item-card-skeleton:hover { transform: none; box-shadow: var(--shadow); border-color: var(--line); }
+.skeleton-line, .skeleton-block, .skeleton-button {
+  display: block; border-radius: 8px;
+  background: linear-gradient(90deg, #efe8e5 25%, #f8f3f1 50%, #efe8e5 75%); background-size: 200% 100%;
+  animation: skeleton-shimmer 1.4s ease-in-out infinite;
+}
+.skeleton-line { height: 14px; width: 100%; }
+.skeleton-line.short { width: 35%; }
+.skeleton-line.medium { width: 70%; }
+.skeleton-line.title { height: 22px; width: 60%; }
+.skeleton-block { height: 180px; border-radius: 10px; }
+.skeleton-button { height: 52px; margin-top: auto; }
+@keyframes skeleton-shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .skeleton-line, .skeleton-block, .skeleton-button { animation: none; }
+}
+
+/* Status colours for staff-managed item statuses */
+.status-badge.with_finder, .status-badge.lost_reported { background: var(--gold-200); color: #5a3d00; }
+.status-badge.received_by_staff, .status-badge.awaiting_claim_review { background: var(--primary-container); color: var(--on-primary-container); }
+.status-badge.verified, .status-badge.approved_for_pickup { background: var(--success-container); color: #164827; }
+
+/* Resolved-listing feedback in chats */
+.chat-resolved-banner {
+  display: flex; flex: 0 0 auto; align-items: center; justify-content: space-between; gap: 12px 16px; flex-wrap: wrap;
+  padding: 12px 18px; border-bottom: 1px solid var(--line); background: var(--gold-100, #fff6d6); color: var(--ink);
+}
+.chat-resolved-banner > div { display: grid; gap: 2px; min-width: 0; flex: 1 1 260px; }
+.chat-resolved-banner b { color: var(--maroon-900); font-size: 14px; }
+.chat-resolved-banner span { color: #3d3335; font-size: 13px; line-height: 1.5; }
+.chat-resolved-banner .button { min-height: 44px; }
+.chat-inbox-badges { display: flex; flex: 0 0 auto; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.chat-inbox-badges .status-badge { margin: 0; }
+@media (max-width: 559px) {
+  .chat-resolved-banner { padding: 10px 12px; }
+  .chat-resolved-banner .button { width: 100%; }
+}
+
+/* Staff listing status panel */
+.moderation-filters { display: flex; flex-wrap: wrap; gap: 0 16px; }
+.moderation-filters .moderation-filter { flex: 1 1 200px; }
+.listing-status-panel {
+  display: grid; gap: 8px; padding: 12px 14px; border: 1px solid var(--line); border-left-width: 5px; border-radius: 10px; background: #fff;
+}
+.listing-status-panel.tone-live { border-left-color: #2f8f4e; }
+.listing-status-panel.tone-pending { border-left-color: var(--gold-500); background: #fffaf0; }
+.listing-status-panel.tone-resolved,
+.listing-status-panel.tone-hidden { border-left-color: #8a7f82; background: #f7f3f1; }
+.listing-status-panel.tone-blocked { border-left-color: #b3261e; background: #fdf3f2; }
+.listing-status-pills { display: flex; flex-wrap: wrap; gap: 10px 20px; }
+.listing-status-pills > span { display: grid; gap: 4px; }
+.listing-status-pills small { color: var(--muted); font-size: 11px; font-weight: 800; letter-spacing: .04em; text-transform: uppercase; }
+.listing-status-panel .status-badge { margin: 0; }
+.listing-status-panel .status-badge.open { background: #dbe9f7; color: #1d3f66; }
+.listing-visibility { margin: 0; color: #3d3335; font-size: 13px; font-weight: 700; line-height: 1.5; }
+
+/* Staff action areas: labelled buttons, reason asked only when needed */
+.staff-actions { display: grid; gap: 12px; padding-top: 14px; border-top: 1px solid var(--line); }
+.staff-action-bar { display: flex; flex-wrap: wrap; gap: 10px; }
+.staff-action { display: inline-flex; align-items: center; justify-content: center; gap: 8px; width: auto; min-height: 46px; padding: 0 18px; font-weight: 800; white-space: nowrap; }
+.staff-action .ui-icon { flex: 0 0 auto; width: 18px; height: 18px; }
+.staff-action-caution { border-color: #e3b4b0; color: #8c1d18; }
+.staff-action-caution:hover:not(:disabled), .staff-action-caution[aria-expanded="true"] { background: #fdf3f2; border-color: #b3261e; color: #8c1d18; }
+.staff-action-hint { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.55; }
+.staff-action-hint b { color: var(--ink); }
+.staff-reason-form { display: grid; gap: 12px; padding: 14px; border: 1px solid #e8d9a8; border-radius: 10px; background: #fffaf0; }
+.staff-reason-form label { display: grid; gap: 8px; color: var(--ink); font-size: 14px; font-weight: 800; }
+.staff-reason-form textarea { width: 100%; min-height: 84px; padding: 10px 12px; border: 1.5px solid var(--border-strong); border-radius: 10px; background: #fff; color: var(--ink); font: inherit; font-weight: 400; resize: vertical; }
+.staff-reason-form small { color: var(--muted); font-size: 12px; font-weight: 400; line-height: 1.5; }
+@media (max-width: 559px) {
+  .staff-action-bar { flex-direction: column; }
+  .staff-action { width: 100%; }
+}

@@ -6,6 +6,7 @@ const pool = require("../config/db");
 const { photoUpload, validPhoto } = require("../lib/photoUpload");
 const resolveItem = require("../lib/resolveItem");
 const reopenItem = require("../lib/reopenItem");
+const chatEvents = require("../lib/chatEvents");
 const { loadAccountProfiles } = require("../lib/userProfiles");
 const { optionalAccountUser, requireStaff } = require("../lib/localAuth");
 
@@ -122,6 +123,33 @@ async function ensureGuestSession(token) {
   );
 }
 
+router.get("/events", (req, res) => {
+  const identity = chatIdentity(req, res);
+  const keys = [identity.key];
+  const tokens = [req.get("x-management-token"), ...(req.get("x-management-tokens") || "").split(",")];
+  for (const entry of tokens) {
+    const token = typeof entry === "string" ? entry.trim() : "";
+    if (/^[A-Za-z0-9_-]{43}$/.test(token) && keys.length < 21) keys.push(`management:${hash(token)}`);
+  }
+
+  res.status(200).set({
+    "Content-Type": "text/event-stream",
+    "Cache-Control": "no-cache, no-transform",
+    Connection: "keep-alive",
+    "X-Accel-Buffering": "no",
+  });
+  res.flushHeaders();
+  res.write("retry: 3000\n\n");
+  res.write(`data: ${JSON.stringify({ type: "connected" })}\n\n`);
+
+  const unsubscribe = chatEvents.subscribe(keys, res);
+  const heartbeat = setInterval(() => res.write(": ping\n\n"), 25000);
+  req.on("close", () => {
+    clearInterval(heartbeat);
+    unsubscribe();
+  });
+});
+
 async function findItemForChat(itemId) {
   const [items] = await pool.execute(
     "SELECT id, owner_uid, management_token_hash, title FROM items WHERE id = ? AND moderation_status = 'published' AND status = 'open'",
@@ -158,6 +186,7 @@ router.post("/conversations", asyncHandler(async (req, res) => {
     : { kind: "management", keyHash: item.management_token_hash };
   await ensureParticipant(conversation.id, ownerIdentity);
   await ensureParticipant(conversation.id, identity);
+  chatEvents.publish([ownerKey, identity.key], { type: "chat", conversationId: conversation.id });
   res.status(201).json({ conversationId: conversation.id, itemTitle: item.title, status: conversation.status });
 }));
 
@@ -309,6 +338,7 @@ router.post("/conversations/:id/messages", photoUpload.single("photo"), asyncHan
     );
     messageSaved = true;
     await pool.execute("UPDATE chat_conversations SET updated_at = CURRENT_TIMESTAMP WHERE id = ?", [id]);
+    chatEvents.publish([access.conversation.owner_key, access.conversation.interested_key], { type: "message", conversationId: id });
     res.status(201).json({ ok: true });
   } finally {
     if (req.file && !messageSaved) await fs.rm(req.file.path, { force: true });
@@ -332,6 +362,7 @@ router.post("/conversations/:id/report", asyncHandler(async (req, res) => {
     );
     await connection.execute("UPDATE chat_conversations SET status = 'reported' WHERE id = ?", [id]);
   });
+  chatEvents.publish([access.conversation.owner_key, access.conversation.interested_key], { type: "chat", conversationId: id });
   res.status(201).json({ ok: true });
 }));
 
@@ -342,6 +373,7 @@ router.post("/conversations/:id/block", asyncHandler(async (req, res) => {
   const access = await authorizeConversation(req, res, id);
   if (access.forbidden) return res.status(404).json({ error: "Conversation not found." });
   await pool.execute("UPDATE chat_conversations SET status = 'blocked' WHERE id = ?", [id]);
+  chatEvents.publish([access.conversation.owner_key, access.conversation.interested_key], { type: "chat", conversationId: id });
   res.json({ ok: true });
 }));
 
@@ -357,6 +389,7 @@ router.post("/conversations/:id/resolve", asyncHandler(async (req, res) => {
 
   const result = await transaction((connection) => resolveItem(connection, access.conversation.item_id));
   if (!result) throw conflict("Only an open published listing can be marked resolved.");
+  chatEvents.publish(await chatEvents.chatKeysForItem(pool, access.conversation.item_id), { type: "listing", itemId: access.conversation.item_id });
   res.json({ item: { id: access.conversation.item_id, status: "resolved" } });
 }));
 
@@ -372,6 +405,7 @@ router.post("/conversations/:id/reopen", asyncHandler(async (req, res) => {
 
   const result = await transaction((connection) => reopenItem(connection, access.conversation.item_id));
   if (!result) throw conflict("Only a resolved published listing can be reopened.");
+  chatEvents.publish(await chatEvents.chatKeysForItem(pool, access.conversation.item_id), { type: "listing", itemId: access.conversation.item_id });
   res.json({ item: { id: access.conversation.item_id, status: "open" } });
 }));
 

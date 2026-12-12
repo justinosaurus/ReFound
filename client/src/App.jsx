@@ -17,6 +17,12 @@ const itemStatusLabels = {
   rejected: "Rejected",
   hidden: "Hidden",
   removed: "Removed",
+  lost_reported: "Lost, reported",
+  with_finder: "With finder",
+  received_by_staff: "Received by staff",
+  verified: "Verified",
+  awaiting_claim_review: "Awaiting claim review",
+  approved_for_pickup: "Approved for pickup",
 };
 
 function ModalDialog({
@@ -142,24 +148,144 @@ function guestChatHeaders(managementToken) {
   return managementToken ? { "X-Management-Token": managementToken } : {};
 }
 
-function subscribeToVisibleInterval(callback, intervalMs) {
+// ----- Live chat updates (Server-Sent Events over fetch, so auth headers can be sent) -----
+const chatEventListeners = new Set();
+let chatEventStream = null;
+
+function chatEventHeaders() {
+  let tokens = [];
+  try {
+    tokens = Object.values(JSON.parse(localStorage.getItem(managedItemsKey) || "{}"))
+      .filter((token) => typeof token === "string")
+      .slice(0, 20);
+  } catch {
+    tokens = [];
+  }
+  return { ...localAuthorizationHeader(), ...(tokens.length ? { "X-Management-Tokens": tokens.join(",") } : {}) };
+}
+
+function emitChatEvent(event) {
+  chatEventListeners.forEach((listener) => {
+    try {
+      listener(event);
+    } catch {
+      // one failing listener must not block the others
+    }
+  });
+}
+
+function stopChatEventStream() {
+  if (!chatEventStream) return;
+  chatEventStream.stopped = true;
+  chatEventStream.controller.abort();
+  chatEventStream = null;
+}
+
+function startChatEventStream() {
+  if (chatEventStream || !chatEventListeners.size || document.visibilityState !== "visible") return;
+  const headers = chatEventHeaders();
+  const stream = { stopped: false, controller: new AbortController(), signature: JSON.stringify(headers) };
+  chatEventStream = stream;
+  (async () => {
+    let delay = 1000;
+    while (!stream.stopped) {
+      try {
+        const response = await fetch(`${apiUrl}/chat/events`, {
+          credentials: "include",
+          headers: { Accept: "text/event-stream", ...headers },
+          signal: stream.controller.signal,
+        });
+        if (!response.ok || !response.body) throw new Error("Live updates are unavailable.");
+        delay = 1000;
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const frames = buffer.split("\n\n");
+          buffer = frames.pop();
+          for (const frame of frames) {
+            const line = frame.split("\n").find((entry) => entry.startsWith("data:"));
+            if (!line) continue;
+            try {
+              emitChatEvent(JSON.parse(line.slice(5)));
+            } catch {
+              // ignore malformed frames
+            }
+          }
+        }
+      } catch {
+        if (stream.stopped) return;
+      }
+      if (stream.stopped) return;
+      // Reconnect with backoff; regular polling keeps the page fresh meanwhile.
+      await new Promise((resolve) => window.setTimeout(resolve, delay));
+      delay = Math.min(delay * 2, 15000);
+    }
+  })();
+}
+
+function refreshChatEventIdentity() {
+  if (chatEventStream && chatEventStream.signature !== JSON.stringify(chatEventHeaders())) {
+    stopChatEventStream();
+    startChatEventStream();
+  }
+}
+
+function subscribeToChatEvents(listener) {
+  chatEventListeners.add(listener);
+  refreshChatEventIdentity();
+  startChatEventStream();
+  return () => {
+    chatEventListeners.delete(listener);
+    if (!chatEventListeners.size) stopChatEventStream();
+  };
+}
+
+if (typeof document !== "undefined") {
+  // Hidden tabs release their connection; returning to the tab reconnects and refreshes at once.
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") startChatEventStream();
+    else stopChatEventStream();
+  });
+}
+
+function subscribeToVisibleInterval(callback, intervalMs, { live = false } = {}) {
   let active = true;
   let refreshing = false;
-  async function refresh() {
-    if (!active || refreshing || document.visibilityState !== "visible") return;
+  let pending = false;
+  async function refresh(fromEvent = false) {
+    if (!active || document.visibilityState !== "visible") return;
+    if (refreshing) {
+      // A live update that lands mid-refresh must not be lost: run once more afterwards.
+      if (fromEvent) pending = true;
+      return;
+    }
     refreshing = true;
     try {
       await callback();
     } finally {
       refreshing = false;
     }
+    if (pending && active) {
+      pending = false;
+      refresh(true);
+    }
   }
-  const intervalId = window.setInterval(() => { refresh(); }, intervalMs);
-  document.addEventListener("visibilitychange", refresh);
+  const intervalId = window.setInterval(() => {
+    if (live) refreshChatEventIdentity();
+    refresh();
+  }, intervalMs);
+  const onVisible = () => { refresh(); };
+  document.addEventListener("visibilitychange", onVisible);
+  const stopLive = live ? subscribeToChatEvents(() => { refresh(true); }) : null;
   return () => {
     active = false;
     window.clearInterval(intervalId);
-    document.removeEventListener("visibilitychange", refresh);
+    document.removeEventListener("visibilitychange", onVisible);
+    if (stopLive) stopLive();
   };
 }
 
@@ -188,11 +314,23 @@ function ItemPhoto({ item }) {
   );
 }
 
+function formatEventDate(value) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "Not provided";
+  const label = date.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+  const days = Math.floor((Date.now() - date.getTime()) / 86400000);
+  if (days < 0) return label;
+  if (days === 0) return `${label} · today`;
+  if (days === 1) return `${label} · yesterday`;
+  if (days <= 30) return `${label} · ${days} days ago`;
+  return label;
+}
+
 function ItemDetails({ item }) {
   return (
     <div className="item-meta">
       <span><b>Location</b>{item.location}</span>
-      <span><b>Date</b>{new Date(item.event_date).toLocaleDateString()}</span>
+      <span><b>Date</b>{formatEventDate(item.event_date)}</span>
     </div>
   );
 }
@@ -250,6 +388,7 @@ function UiIcon({ name }) {
     remove: <><path d="M4 7h16M9 7V4h6v3M7 7l1 14h8l1-14M10 11v6M14 11v6" /></>,
     flag: <><path d="M5 21V4" /><path d="M5 5h11l-2 4 2 4H5" /></>,
     block: <><circle cx="12" cy="12" r="9" /><path d="m5.6 5.6 12.8 12.8" /></>,
+    hide: <><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z" /><circle cx="12" cy="12" r="3" /><path d="m3 3 18 18" /></>,
     undo: <><path d="M9 7 4 12l5 5" /><path d="M4 12h9a6 6 0 0 1 6 6" /></>,
     close: <><path d="m6 6 12 12M18 6 6 18" /></>,
     back: <path d="m15 18-6-6 6-6" />,
@@ -346,7 +485,7 @@ function Header() {
       }
     }
     loadChatNotifications();
-    const stopRefreshing = subscribeToVisibleInterval(loadChatNotifications, 10000);
+    const stopRefreshing = subscribeToVisibleInterval(loadChatNotifications, 10000, { live: true });
     return () => {
       active = false;
       stopRefreshing();
@@ -460,6 +599,7 @@ function HomePage() {
   const highlightedReportId = params.get("report");
   const [error, setError] = useState("");
   const [tab, setTab] = useState("all");
+  const ownedIds = useOwnedItemIds();
 
   useEffect(() => {
     let active = true;
@@ -481,8 +621,9 @@ function HomePage() {
     };
   }, []);
 
-  const counts = countByType(items);
-  const shown = items.filter((item) => tab === "all" || item.type === tab).slice(0, 6);
+  const othersItems = items.filter((item) => !ownedIds.has(String(item.id)));
+  const counts = countByType(othersItems);
+  const shown = othersItems.filter((item) => tab === "all" || item.type === tab).slice(0, 6);
 
   return (
     <main className="home-page page-width">
@@ -760,6 +901,42 @@ function SuccessToast({ message, onClose }) {
 
 const tabDefs = [["all", "All Items"], ["lost", "Lost"], ["found", "Found"]];
 
+function useOwnedItemIds() {
+  const { user, loading: authLoading } = useAuth();
+  const [ownedIds, setOwnedIds] = useState(() => new Set());
+
+  useEffect(() => {
+    if (authLoading) return undefined;
+    let active = true;
+    async function loadOwned() {
+      const ids = new Set();
+      try {
+        const saved = JSON.parse(localStorage.getItem(managedItemsKey) || "{}");
+        Object.keys(saved).forEach((id) => ids.add(String(id)));
+      } catch {
+        // ignore unreadable saved reports
+      }
+      if (user) {
+        try {
+          const owned = await apiRequest("/manage/owned");
+          owned.items.forEach((entry) => ids.add(String(entry.item.id)));
+        } catch {
+          // fall back to the ids saved in this browser
+        }
+      }
+      if (active) setOwnedIds(ids);
+    }
+    loadOwned();
+    const stopRefreshing = subscribeToVisibleInterval(loadOwned, 15000);
+    return () => {
+      active = false;
+      stopRefreshing();
+    };
+  }, [user, authLoading]);
+
+  return ownedIds;
+}
+
 function countByType(list) {
   return {
     all: list.length,
@@ -808,6 +985,19 @@ function ItemTabs({ value, onChange, counts, panelId }) {
   );
 }
 
+function ItemCardSkeleton() {
+  return (
+    <div className="item-card item-card-skeleton" aria-hidden="true">
+      <span className="skeleton-line short" />
+      <span className="skeleton-block" />
+      <span className="skeleton-line title" />
+      <span className="skeleton-line" />
+      <span className="skeleton-line medium" />
+      <span className="skeleton-button" />
+    </div>
+  );
+}
+
 function ItemCard({ item }) {
   const { user } = useAuth();
   const [chatError, setChatError] = useState("");
@@ -817,9 +1007,15 @@ function ItemCard({ item }) {
   const [listingReportMessage, setListingReportMessage] = useState("");
   const [reportListingOpen, setReportListingOpen] = useState(false);
   const [guestChatOpen, setGuestChatOpen] = useState(false);
+  const [startingChat, setStartingChat] = useState(false);
+  const [sendingReport, setSendingReport] = useState(false);
+  const [descriptionExpanded, setDescriptionExpanded] = useState(false);
+  const longDescription = (item.description || "").length > 140;
 
   async function startChat() {
+    if (startingChat) return;
     setChatError("");
+    setStartingChat(true);
     try {
       const result = await apiRequest("/chat/conversations", {
         method: "POST",
@@ -828,7 +1024,10 @@ function ItemCard({ item }) {
       });
       navigate(`/chats?conversation=${encodeURIComponent(result.conversationId)}`);
     } catch (requestError) {
-      setChatError(requestError.message);
+      setChatError(/not found/i.test(requestError.message)
+        ? "This listing is no longer available. It may have just been resolved or removed."
+        : requestError.message);
+      setStartingChat(false);
     }
   }
 
@@ -850,6 +1049,7 @@ function ItemCard({ item }) {
     event.preventDefault();
     setListingReportError("");
     setListingReportMessage("");
+    setSendingReport(true);
     try {
       await apiRequest(`/items/${item.id}/report`, {
         method: "POST",
@@ -860,6 +1060,8 @@ function ItemCard({ item }) {
       setListingReportMessage("Listing reported for moderator review.");
     } catch (requestError) {
       setListingReportError(requestError.message);
+    } finally {
+      setSendingReport(false);
     }
   }
 
@@ -869,32 +1071,36 @@ function ItemCard({ item }) {
       <div className="item-card-top">
         <div className="item-card-tags">
           <span className={`item-type ${item.type}`}>{item.type}</span>
-          <span className={`status-badge ${item.status}`}>{itemStatusLabels[item.status] || item.status}</span>
+          {item.status !== "open" ? <span className={`status-badge ${item.status}`}>{itemStatusLabels[item.status] || item.status}</span> : null}
         </div>
         <span className="item-category">{item.category}</span>
       </div>
       <ItemPhoto item={item} />
       <h2>{item.title}</h2>
-      <p className="item-description">{item.description}</p>
+      <p className={`item-description${longDescription && !descriptionExpanded ? " clamped" : ""}`}>{item.description}</p>
+      {longDescription ? (
+        <button className="text-button read-more" type="button" aria-expanded={descriptionExpanded} onClick={() => setDescriptionExpanded((open) => !open)}>
+          {descriptionExpanded ? "Show less" : "Read more"}
+        </button>
+      ) : null}
       <ItemDetails item={item} />
       {item.public_name || item.public_contact ? (
         <p className="public-contact-note">
-          <b>Public identity:</b> {item.public_name}{item.public_contact ? ` · ${item.public_contact}` : ""}
+          <b>Posted by:</b> {item.public_name}{item.public_contact ? ` · ${item.public_contact}` : ""}
         </p>
       ) : null}
-      {item.public_name || item.public_contact ? <small>Visible to anyone who can view this listing.</small> : null}
       <div className="item-footer">
         <div className="item-actions">
-          <button className="button button-dark" type="button" onClick={beginChat}>Chat privately</button>
+          <button className="button button-dark" type="button" onClick={beginChat} disabled={startingChat} aria-busy={startingChat}>{startingChat ? "Opening chat…" : "Chat privately"}</button>
         </div>
         <ErrorMessage>{chatError}</ErrorMessage>
-        <button className="text-button" type="button" onClick={() => setReportListingOpen((open) => !open)}>
+        <button className="text-button report-toggle" type="button" aria-expanded={reportListingOpen} onClick={() => setReportListingOpen((open) => !open)}>
           {reportListingOpen ? "Cancel listing report" : "Report listing"}
         </button>
         {reportListingOpen ? (
           <form className="listing-report-form" onSubmit={reportListing}>
             <label>Reason for report<textarea value={listingReportReason} onChange={(event) => setListingReportReason(event.target.value)} maxLength="1000" rows="2" required placeholder="Tell moderators what needs review" /></label>
-            <button className="button button-light" type="submit">Send report</button>
+            <button className="button button-light" type="submit" disabled={sendingReport}>{sendingReport ? "Sending…" : "Send report"}</button>
             <ErrorMessage>{listingReportError}</ErrorMessage>
           </form>
         ) : null}
@@ -930,6 +1136,7 @@ function BrowsePage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [retryKey, setRetryKey] = useState(0);
+  const ownedIds = useOwnedItemIds();
 
   useEffect(() => setSearchValue(query), [query]);
 
@@ -969,8 +1176,10 @@ function BrowsePage() {
     setParam("q", searchValue.trim());
   }
 
-  const counts = countByType(items);
-  const visible = items
+  const othersItems = items.filter((item) => !ownedIds.has(String(item.id)));
+  const hiddenOwnCount = items.length - othersItems.length;
+  const counts = countByType(othersItems);
+  const visible = othersItems
     .filter((item) => (type === "all" || item.type === type) && (category === "all" || item.category === category))
     .sort((first, second) => {
       const diff = new Date(second.event_date) - new Date(first.event_date);
@@ -981,17 +1190,15 @@ function BrowsePage() {
 
   return (
     <main className="feature-page page-width">
-      <PageIntro label="Browse reports" description="Search and combine filters in the Browse toolbar, then start a private chat to contact the listing owner.">
+      <PageIntro label="Browse reports" description="Search or filter the list, then start a private chat with the listing owner.">
         Browse lost<br />and found items
       </PageIntro>
 
       <section className="browse-toolbar" aria-labelledby="browse-toolbar-title">
         <div className="browse-toolbar-heading">
           <div>
-            <span className="eyebrow">Browse toolbar</span>
             <h2 id="browse-toolbar-title">Find an item</h2>
           </div>
-          <span>{loading ? "Updating results…" : `${visible.length} ${visible.length === 1 ? "result" : "results"}`}</span>
         </div>
         <form className="browse-search" role="search" onSubmit={submitSearch}>
           <label className="search-field">
@@ -1039,9 +1246,20 @@ function BrowsePage() {
         ) : null}
       </div>
 
+      {!loading && hiddenOwnCount > 0 ? (
+        <p className="own-listings-note">
+          {hiddenOwnCount === 1 ? "1 of your own reports isn’t" : `${hiddenOwnCount} of your own reports aren’t`} shown here. <Link className="text-link" to="/manage">Manage in Your Reports</Link>
+        </p>
+      ) : null}
+
       <ErrorMessage>{error}</ErrorMessage>
       {error ? <button className="button button-light retry-button" type="button" onClick={() => setRetryKey((key) => key + 1)}>Try loading again</button> : null}
-      <div role="tabpanel" id="items-panel" aria-labelledby={`tab-${type}`}>
+      <div role="tabpanel" id="items-panel" aria-labelledby={`tab-${type}`} aria-busy={loading}>
+        {loading && !items.length && !error ? (
+          <div className="item-grid">
+            {[0, 1, 2].map((key) => <ItemCardSkeleton key={key} />)}
+          </div>
+        ) : null}
         {!loading && !error && !visible.length ? (
           <div className="empty-state">
             <b>No {typeLabel}reports found.</b>
@@ -1441,7 +1659,8 @@ function ManagedReport({ report, onRemoved }) {
   }
 
   async function changeOwnerStatus(action) {
-    if (action === "remove" && !window.confirm("Permanently delete this listing? This cannot be undone.")) return;
+    if (action === "remove" && !window.confirm("Permanently delete this listing? Its chats will also be deleted for everyone. This cannot be undone.")) return;
+    if (action === "resolve" && !window.confirm("Mark this listing as resolved? It will be hidden from public listings, and anyone chatting with you will see that it’s resolved. Chats stay open, and you can reopen the listing later.")) return;
     setError("");
     setMessage("");
     setSaving(true);
@@ -1649,7 +1868,7 @@ function ManagePage() {
   );
 }
 
-function ChatConversation({ conversation, onChanged }) {
+function ChatConversation({ conversation, onChanged, relatedChatCount = 1 }) {
   const [messages, setMessages] = useState([]);
   const messagesEndRef = useRef(null);
   const shouldScrollToLatest = useRef(true);
@@ -1711,7 +1930,7 @@ function ChatConversation({ conversation, onChanged }) {
     loadMessages();
     const stopRefreshing = subscribeToVisibleInterval(() => {
       if (active) return loadMessages();
-    }, 3000);
+    }, 3000, { live: true });
     return () => {
       active = false;
       messageLoadSequence.current += 1;
@@ -1936,6 +2155,21 @@ function ChatConversation({ conversation, onChanged }) {
             <ConversationOptionsIcon />
           </button>
         </header>
+        {conversation.item_status === "resolved" ? (
+          <div className="chat-resolved-banner" role="status">
+            <div>
+              <b>{conversation.participant_role === "listing owner" ? "You marked this listing as resolved" : "The owner marked this item as resolved"}</b>
+              <span>
+                {conversation.participant_role === "listing owner"
+                  ? "It’s hidden from public listings. This chat stays open so you can arrange a handover."
+                  : "You can still message to arrange a handover."}
+              </span>
+            </div>
+            {conversation.participant_role === "listing owner" ? (
+              <button className="button button-light" type="button" disabled={saving} onClick={() => performChatAction("reopen")}>Reopen listing</button>
+            ) : null}
+          </div>
+        ) : null}
         <div className="chat-thread-messages" aria-live="polite">
           {!messages.length ? <p className="chat-empty">No messages yet. Send a message to start the conversation.</p> : null}
           {messages.map((entry) => (
@@ -1973,7 +2207,7 @@ function ChatConversation({ conversation, onChanged }) {
                 <CameraIcon />
               </button>
               <label className="sr-only" htmlFor={`chat-message-${conversation.id}`}>Message</label>
-              <textarea id={`chat-message-${conversation.id}`} value={message} onChange={(event) => setMessage(event.target.value)} maxLength="2000" rows="1" placeholder="Write a message…" />
+              <textarea id={`chat-message-${conversation.id}`} value={message} onChange={(event) => setMessage(event.target.value)} maxLength="2000" rows="1" placeholder={conversation.item_status === "resolved" ? "Item resolved. Message to arrange handover…" : "Write a message…"} />
               <button className="button button-dark chat-send-button" type="submit" disabled={saving || (!message.trim() && !photo)} aria-label={saving ? "Sending message" : "Send message"} title={saving ? "Sending message" : "Send message"}>
                 <SendIcon />
               </button>
@@ -2124,7 +2358,11 @@ function ChatConversation({ conversation, onChanged }) {
         >
           <h2 id={`chat-resolve-title-${conversation.id}`}>Mark this item as resolved?</h2>
           <p id={`chat-resolve-description-${conversation.id}`}>
-            This changes the listing status for everyone and removes it from open listings. You can reopen it later.
+            It will be hidden from public listings.{" "}
+            {relatedChatCount > 1
+              ? `${relatedChatCount} chats are open on this listing, and everyone chatting with you will see that it’s resolved.`
+              : "The person you’re chatting with will see that it’s resolved."}{" "}
+            Chats stay open, and you can reopen the listing later.
           </p>
           <ErrorMessage>{error}</ErrorMessage>
           <div className="chat-details-actions">
@@ -2184,7 +2422,7 @@ function ChatsPage() {
       }
     }
     loadConversations();
-    const stopRefreshing = subscribeToVisibleInterval(loadConversations, 10000);
+    const stopRefreshing = subscribeToVisibleInterval(loadConversations, 10000, { live: true });
     return () => {
       active = false;
       stopRefreshing();
@@ -2197,7 +2435,8 @@ function ChatsPage() {
       return <main className="chat-page-fullscreen"><p className="chat-loading">Loading conversation…</p></main>;
     }
     if (conversation) {
-      return <ChatConversation conversation={conversation} onChanged={() => setRefreshKey((current) => current + 1)} />;
+      const relatedChatCount = conversations.filter((entry) => String(entry.item_id) === String(conversation.item_id)).length;
+      return <ChatConversation conversation={conversation} relatedChatCount={relatedChatCount} onChanged={() => setRefreshKey((current) => current + 1)} />;
     }
     return (
       <main className="chat-page-fullscreen">
@@ -2224,7 +2463,10 @@ function ChatsPage() {
             <span className="chat-inbox-content">
               <span className="chat-inbox-item-heading">
                 <b>{conversation.title}</b>
-                <span className={`item-type ${conversation.type}`}>{conversation.type}</span>
+                <span className="chat-inbox-badges">
+                  <span className={`item-type ${conversation.type}`}>{conversation.type}</span>
+                  {conversation.item_status === "resolved" ? <span className="status-badge resolved">Resolved</span> : null}
+                </span>
               </span>
               <span className="chat-inbox-participant">{conversation.participant_name}</span>
               <span className="chat-inbox-meta">Last activity {new Date(conversation.updated_at).toLocaleString()}</span>
@@ -2247,19 +2489,58 @@ function EyeIcon({ off }) {
   );
 }
 
+function listingVisibility(moderationStatus, availability) {
+  if (moderationStatus === "pending_review") return { tone: "pending", text: "Awaiting review. Not visible to the public yet." };
+  if (moderationStatus === "rejected") return { tone: "blocked", text: "Disapproved. Not visible to the public." };
+  if (moderationStatus === "removed") return { tone: "blocked", text: "Removed by the owner. Not visible to the public." };
+  if (moderationStatus === "hidden") return { tone: "hidden", text: "Hidden by staff. Not visible to the public." };
+  if (moderationStatus === "published" && availability === "resolved") {
+    return { tone: "resolved", text: "Approved, but the owner marked it resolved. No longer in public listings." };
+  }
+  if (moderationStatus === "published") return { tone: "live", text: "Live. Visible in public listings." };
+  return { tone: "hidden", text: "Status unknown." };
+}
+
+function ListingStatusPanel({ moderationStatus, availability }) {
+  const visibility = listingVisibility(moderationStatus, availability);
+  return (
+    <div className={`listing-status-panel tone-${visibility.tone}`} role="group" aria-label="Listing status">
+      <div className="listing-status-pills">
+        <span>
+          <small>Moderation</small>
+          <span className={`status-badge ${moderationStatus}`}>{itemStatusLabels[moderationStatus] || moderationStatus}</span>
+        </span>
+        {availability ? (
+          <span>
+            <small>Item</small>
+            <span className={`status-badge ${availability}`}>{itemStatusLabels[availability] || availability}</span>
+          </span>
+        ) : null}
+      </div>
+      <p className="listing-visibility">{visibility.text}</p>
+    </div>
+  );
+}
+
 function ListingModerationCard({ item, onChanged }) {
   const [reason, setReason] = useState("");
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const [editing, setEditing] = useState(false);
   const [message, setMessage] = useState("");
+  const [pendingAction, setPendingAction] = useState(null);
   const actions = item.moderation_status === "pending_review"
-    ? [["approve", "Approve"], ["reject", "Disapprove"]]
+    ? [["approve", "Approve listing"], ["reject", "Disapprove listing"]]
     : item.moderation_status === "published"
-      ? [["hide", "Hide"]]
+      ? [["hide", "Hide from public"]]
       : item.moderation_status === "rejected" || item.moderation_status === "hidden"
-        ? [["approve", "Approve"]]
+        ? [["approve", "Approve and publish"]]
         : [];
+  const canEdit = item.status !== "resolved" && item.moderation_status !== "removed";
+  const reasonPrompts = {
+    hide: { question: "Why are you hiding this listing?", confirm: "Hide listing" },
+    reject: { question: "Why are you disapproving this listing?", confirm: "Disapprove listing" },
+  };
 
   async function moderate(action) {
     if (action !== "approve" && !reason.trim()) {
@@ -2274,6 +2555,7 @@ function ListingModerationCard({ item, onChanged }) {
         body: JSON.stringify({ action, reason }),
       });
       setReason("");
+      setPendingAction(null);
       const nextMessage = `Listing ${action === "approve" ? "approved" : action === "hide" ? "hidden" : "rejected"}.`;
       setMessage(nextMessage);
       onChanged(nextMessage);
@@ -2315,22 +2597,58 @@ function ListingModerationCard({ item, onChanged }) {
       <div className="managed-heading">
         <div>
           <span className={`item-type ${item.type}`}>{item.type}</span>
-          <span className={`status-badge ${item.moderation_status}`}>{itemStatusLabels[item.moderation_status]}</span>
           <h2>{item.title}</h2>
           <p>{item.category}</p>
         </div>
       </div>
+      <ListingStatusPanel moderationStatus={item.moderation_status} availability={item.status} />
       <ItemDetails item={item} />
       <p>{item.description}</p>
       <ItemPhoto item={item} />
       <ModerationAccountDetails profile={item.ownerProfile} label="Listing owner" />
       {item.owner_uid ? <p className="private-contact">Account ID: <code>{item.owner_uid}</code></p> : <p className="private-contact">Legacy listing without a linked account.</p>}
-      {item.moderation_reason ? <p className="form-message error-message">Previous reason: {item.moderation_reason}</p> : null}
-      {item.status !== "resolved" && item.moderation_status !== "removed" ? (
-        <button className="button button-light icon-action-button" type="button" disabled={saving} onClick={() => { setEditing((current) => !current); setError(""); }} aria-label={editing ? "Cancel edit" : "Edit listing"} title={editing ? "Cancel edit" : "Edit listing"}>
-          <UiIcon name={editing ? "close" : "edit"} />
-        </button>
-      ) : null}
+      {item.moderation_reason ? <p className="form-message error-message">Reason recorded for the current status: {item.moderation_reason}</p> : null}
+      <div className="staff-actions" role="group" aria-label="Listing actions">
+        <div className="staff-action-bar">
+          {canEdit ? (
+            <button className="button button-light staff-action" type="button" disabled={saving} aria-expanded={editing} onClick={() => { setEditing((current) => !current); setError(""); }}>
+              <UiIcon name={editing ? "close" : "edit"} />
+              {editing ? "Cancel edit" : "Edit listing"}
+            </button>
+          ) : null}
+          {actions.map(([action, label]) => (
+            <button
+              className={`button staff-action ${action === "approve" ? "button-dark" : "button-light staff-action-caution"}`}
+              key={action}
+              type="button"
+              disabled={saving}
+              aria-expanded={action === "approve" ? undefined : pendingAction === action}
+              onClick={() => {
+                setError("");
+                if (action === "approve") moderate("approve");
+                else setPendingAction((current) => (current === action ? null : action));
+              }}
+            >
+              <UiIcon name={action === "approve" ? "check" : action === "hide" ? "hide" : "block"} />
+              {label}
+            </button>
+          ))}
+        </div>
+        {!canEdit ? <p className="staff-action-hint">{item.status === "resolved" ? "Resolved listings can’t be edited." : "Removed listings can’t be edited."}</p> : null}
+        {pendingAction ? (
+          <form className="staff-reason-form" onSubmit={(event) => { event.preventDefault(); moderate(pendingAction); }}>
+            <label>
+              <span>{reasonPrompts[pendingAction].question}</span>
+              <textarea value={reason} onChange={(event) => setReason(event.target.value)} maxLength="1000" rows="3" required autoFocus />
+              <small>Required. Saved in the moderation log and may be shown to the listing owner. {reason.length}/1000</small>
+            </label>
+            <div className="edit-report-actions">
+              <button className="button button-light" type="button" disabled={saving} onClick={() => { setPendingAction(null); setReason(""); setError(""); }}>Cancel</button>
+              <button className="button button-dark" type="submit" disabled={saving || !reason.trim()}>{saving ? "Saving…" : reasonPrompts[pendingAction].confirm}</button>
+            </div>
+          </form>
+        ) : null}
+      </div>
       {editing ? (
         <form className="feature-form edit-report-form" onSubmit={submitEdit}>
           <label>Item name<input name="title" required maxLength="120" defaultValue={item.title} /></label>
@@ -2349,30 +2667,6 @@ function ListingModerationCard({ item, onChanged }) {
             <button className="button button-dark" type="submit" disabled={saving}>{saving ? "Saving…" : "Save listing"}</button>
           </div>
         </form>
-      ) : null}
-      {actions.length ? (
-        <div className="moderation-actions">
-          {actions.some(([action]) => action !== "approve") ? (
-            <label>Reason for this action
-              <textarea value={reason} onChange={(event) => setReason(event.target.value)} maxLength="1000" rows="2" />
-            </label>
-          ) : null}
-          <div className="edit-report-actions">
-            {actions.map(([action, label]) => (
-              <button
-                className={`${action === "approve" ? "button button-dark" : "button button-light"} icon-action-button`}
-                key={action}
-                type="button"
-                disabled={saving}
-                aria-label={label}
-                title={label}
-                onClick={() => moderate(action)}
-              >
-                <UiIcon name={action === "approve" ? "check" : action === "hide" ? "remove" : "block"} />
-              </button>
-            ))}
-          </div>
-        </div>
       ) : null}
       <ErrorMessage>{error}</ErrorMessage>
       <SuccessMessage>{message}</SuccessMessage>
@@ -2416,8 +2710,14 @@ function RevisionModerationCard({ revision, onChanged }) {
       <ItemPhoto item={revision} />
       <ModerationAccountDetails profile={revision.ownerProfile} label="Listing owner" />
       {revision.owner_uid ? <p className="private-contact">Account ID: <code>{revision.owner_uid}</code></p> : null}
-      <div className="edit-report-actions">
-        <button className="button button-dark" type="button" disabled={saving} onClick={() => moderate("approve")}>Approve edit</button>
+      <div className="staff-actions">
+        <p className="staff-action-hint">Approving publishes these changes to the live listing.</p>
+        <div className="staff-action-bar">
+          <button className="button button-dark staff-action" type="button" disabled={saving} onClick={() => moderate("approve")}>
+            <UiIcon name="check" />
+            {saving ? "Approving…" : "Approve edit"}
+          </button>
+        </div>
       </div>
       <ErrorMessage>{error}</ErrorMessage>
       <SuccessMessage>{message}</SuccessMessage>
@@ -2480,9 +2780,12 @@ function ChatReportCard({ report, onChanged }) {
               {message.photo_url ? <img src={itemPhotoUrl(message.photo_url)} alt="Photo shared in chat" loading="lazy" /> : null}
             </p>
           ))}
-          <div className="edit-report-actions">
-            <button className="button button-light" type="button" disabled={saving} onClick={() => closeReport("dismissed")}>Dismiss report</button>
-            <button className="button button-dark" type="button" disabled={saving} onClick={() => closeReport("reviewed")}>Mark reviewed</button>
+          <div className="staff-actions">
+            <p className="staff-action-hint"><b>Dismiss</b> if the report isn’t valid. <b>Mark reviewed</b> once you’ve read the chat and taken any action needed.</p>
+            <div className="staff-action-bar">
+              <button className="button button-light staff-action" type="button" disabled={saving} onClick={() => closeReport("dismissed")}><UiIcon name="close" />Dismiss report</button>
+              <button className="button button-dark staff-action" type="button" disabled={saving} onClick={() => closeReport("reviewed")}><UiIcon name="check" />Mark reviewed</button>
+            </div>
           </div>
         </div>
       )}
@@ -2520,20 +2823,23 @@ function ListingReportCard({ report, onChanged }) {
       <div className="managed-heading">
         <div>
           <span className={`item-type ${report.type}`}>{report.type}</span>
-          <span className={`status-badge ${report.moderation_status}`}>{itemStatusLabels[report.moderation_status]}</span>
           <h2>{report.title}</h2>
           <p>{report.category} · Reported {new Date(report.created_at).toLocaleString()}</p>
         </div>
       </div>
+      <ListingStatusPanel moderationStatus={report.moderation_status} availability={report.item_status} />
       <ItemDetails item={report} />
       <p>{report.description}</p>
       <ItemPhoto item={report} />
       <p><b>Report reason:</b> {report.reason}</p>
       <ModerationAccountDetails profile={report.ownerProfile} label="Listing owner" />
       <ModerationAccountDetails profile={report.reporterProfile} label="Reported by" />
-      <div className="edit-report-actions">
-        <button className="button button-light" type="button" disabled={saving} onClick={() => closeReport("dismissed")}>Dismiss report</button>
-        <button className="button button-dark" type="button" disabled={saving} onClick={() => closeReport("reviewed")}>Mark reviewed</button>
+      <div className="staff-actions">
+        <p className="staff-action-hint"><b>Dismiss</b> if the report isn’t valid. <b>Mark reviewed</b> once you’ve checked the listing and taken any action needed (use the Pending listings tab to hide it).</p>
+        <div className="staff-action-bar">
+          <button className="button button-light staff-action" type="button" disabled={saving} onClick={() => closeReport("dismissed")}><UiIcon name="close" />Dismiss report</button>
+          <button className="button button-dark staff-action" type="button" disabled={saving} onClick={() => closeReport("reviewed")}><UiIcon name="check" />Mark reviewed</button>
+        </div>
       </div>
       <ErrorMessage>{error}</ErrorMessage>
       <SuccessMessage>{message}</SuccessMessage>
@@ -2546,6 +2852,7 @@ function StaffDashboardPage() {
   const { user, loading: authLoading, signOut } = useAuth();
   const [tab, setTab] = useState("listings");
   const [listingStatus, setListingStatus] = useState("pending_review");
+  const [availabilityFilter, setAvailabilityFilter] = useState("all");
   const [items, setItems] = useState([]);
   const [revisions, setRevisions] = useState([]);
   const [listingReports, setListingReports] = useState([]);
@@ -2622,6 +2929,7 @@ function StaffDashboardPage() {
     }
   }
 
+  const visibleListings = items.filter((item) => availabilityFilter === "all" || item.status === availabilityFilter);
   const refresh = (message = "") => {
     if (message) setActionNotice(message);
     setRefreshKey((current) => current + 1);
@@ -2696,7 +3004,8 @@ function StaffDashboardPage() {
         </div>
       </div>
       {tab === "listings" ? (
-        <label className="moderation-filter">Listing status
+        <div className="moderation-filters">
+        <label className="moderation-filter">Moderation status
           <select value={listingStatus} onChange={(event) => setListingStatus(event.target.value)}>
             <option value="pending_review">Pending review</option>
             <option value="published">Published</option>
@@ -2706,14 +3015,22 @@ function StaffDashboardPage() {
             <option value="all">All listings</option>
           </select>
         </label>
+        <label className="moderation-filter">Item status
+          <select value={availabilityFilter} onChange={(event) => setAvailabilityFilter(event.target.value)}>
+            <option value="all">Open and resolved</option>
+            <option value="open">Open only</option>
+            <option value="resolved">Resolved only</option>
+          </select>
+        </label>
+        </div>
       ) : null}
       <ErrorMessage>{error}</ErrorMessage>
       <SuccessMessage>{actionNotice}</SuccessMessage>
       {loading ? <p className="empty-state">Loading moderation queue…</p> : null}
       {!loading && tab === "listings" ? (
         <div className="managed-list">
-          {!items.length ? <div className="empty-state"><b>No listings in this queue.</b></div> : null}
-          {items.map((item) => <ListingModerationCard key={item.id} item={item} onChanged={refresh} />)}
+          {!visibleListings.length ? <div className="empty-state"><b>No listings in this queue.</b>{items.length ? <span>{items.length} hidden by the Item status filter.</span> : null}</div> : null}
+          {visibleListings.map((item) => <ListingModerationCard key={item.id} item={item} onChanged={refresh} />)}
         </div>
       ) : null}
       {!loading && tab === "edits" ? (
