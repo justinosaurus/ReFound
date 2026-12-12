@@ -305,7 +305,7 @@ function Header() {
   const [authError, setAuthError] = useState("");
   const [accountOpen, setAccountOpen] = useState(false);
   const [unreadChatCount, setUnreadChatCount] = useState(0);
-  const [chatNotification, setChatNotification] = useState("");
+  const [chatNotification, setChatNotification] = useState(null);
   const previousUnreadChatCount = useRef(null);
 
   useEffect(() => {
@@ -331,10 +331,11 @@ function Header() {
         const unreadCount = conversations.reduce((total, conversation) => total + Number(conversation.unread_count || 0), 0);
         if (!active) return;
         if (previousUnreadChatCount.current !== null && unreadCount > previousUnreadChatCount.current) {
-          const addedCount = unreadCount - previousUnreadChatCount.current;
-          setChatNotification(`${addedCount} new chat ${addedCount === 1 ? "message" : "messages"} received.`);
+          const unreadConversation = conversations.find((conversation) => Number(conversation.unread_count) > 0);
+          if (unreadConversation) setChatNotification({ conversation: unreadConversation, addedCount: unreadCount - previousUnreadChatCount.current });
         } else if (previousUnreadChatCount.current === null && unreadCount > 0) {
-          setChatNotification(`You have ${unreadCount} unread chat ${unreadCount === 1 ? "message" : "messages"}.`);
+          const unreadConversation = conversations.find((conversation) => Number(conversation.unread_count) > 0);
+          if (unreadConversation) setChatNotification({ conversation: unreadConversation, addedCount: unreadCount });
         }
         previousUnreadChatCount.current = unreadCount;
         setUnreadChatCount(unreadCount);
@@ -354,7 +355,7 @@ function Header() {
 
   useEffect(() => {
     if (!chatNotification) return undefined;
-    const timer = window.setTimeout(() => setChatNotification(""), 5000);
+    const timer = window.setTimeout(() => setChatNotification(null), 5000);
     return () => window.clearTimeout(timer);
   }, [chatNotification]);
 
@@ -419,8 +420,11 @@ function Header() {
       {chatNotification ? (
         <div className="success-toast chat-notification-toast" role="status" aria-live="polite">
           <span className="success-toast-icon" aria-hidden="true">💬</span>
-          <span>{chatNotification}</span>
-          <button className="success-toast-close" type="button" aria-label="Dismiss chat notification" onClick={() => setChatNotification("")}>×</button>
+          <Link className="chat-notification-link" to={`/chats?conversation=${encodeURIComponent(chatNotification.conversation.id)}`} onClick={() => setChatNotification(null)}>
+            <b>{chatNotification.conversation.last_message_sender || chatNotification.conversation.participant_name}</b>
+            <span>{chatNotification.conversation.last_message || (chatNotification.conversation.last_message_photo ? "Shared a photo" : `${chatNotification.addedCount} new ${chatNotification.addedCount === 1 ? "message" : "messages"}`)}</span>
+          </Link>
+          <button className="success-toast-close" type="button" aria-label="Dismiss chat notification" onClick={() => setChatNotification(null)}>×</button>
         </div>
       ) : null}
     </header>
@@ -754,7 +758,7 @@ function SuccessToast({ message, onClose }) {
   );
 }
 
-const tabDefs = [["all", "All Items"], ["lost", "Lost Items"], ["found", "Found Items"]];
+const tabDefs = [["all", "All Items"], ["lost", "Lost"], ["found", "Found"]];
 
 function countByType(list) {
   return {
@@ -1901,14 +1905,12 @@ function ChatConversation({ conversation, onChanged }) {
           </div>
           {conversation.participant_role === "listing owner" && conversation.item_status === "open" ? (
             <button
-              className="button button-dark icon-action-button chat-quick-resolve"
+              className="button button-dark chat-quick-resolve"
               type="button"
               disabled={saving}
-              aria-label="Mark resolved"
-              title="Mark resolved"
               onClick={() => { setError(""); setNotice(""); setResolveConfirmOpen(true); }}
             >
-              <UiIcon name="check" />
+              Mark resolved
             </button>
           ) : null}
           {conversation.participant_role === "listing owner" && conversation.item_status === "resolved" ? (
@@ -2737,7 +2739,7 @@ function StaffDashboardPage() {
 }
 
 function Footer() {
-  return <footer className="site-footer"><div className="page-width footer-inner"><Link className="brand" to="/"><span className="brand-mark">r<span>.</span></span><span>ReFound</span></Link><span className="footer-meta">Zamboanga Peninsula Polytechnic State University · Lost and found</span></div></footer>;
+  return <footer className="site-footer"><div className="page-width footer-inner"><Link className="brand" to="/"><span className="brand-mark"></span><span>ReFound</span></Link><span className="footer-meta">Zamboanga Peninsula Polytechnic State University · Lost and found</span></div></footer>;
 }
 
 function NotFoundPage() {

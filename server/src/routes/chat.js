@@ -174,6 +174,13 @@ router.get("/conversations", asyncHandler(async (req, res) => {
   const [rows] = await pool.execute(
     `SELECT c.id, c.item_id, c.status, c.updated_at, i.status AS item_status, i.title, i.type, i.category, i.description,
             i.location, i.event_date, i.photo_url,
+            (SELECT m.message FROM chat_messages m WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1) AS last_message,
+            (SELECT CASE m.sender_kind
+              WHEN 'management' THEN 'Listing owner'
+              WHEN 'guest' THEN 'Guest'
+              ELSE COALESCE((SELECT u.username FROM user_accounts u WHERE SHA2(u.uid, 256) = m.sender_key_hash LIMIT 1), 'Account')
+            END FROM chat_messages m WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1) AS last_message_sender,
+            (SELECT m.photo_url FROM chat_messages m WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1) AS last_message_photo,
             CASE WHEN c.owner_key = ? OR c.owner_key = ?
               THEN COALESCE(interested.username, 'Guest')
               ELSE COALESCE(owner.username, i.public_name, 'Listing owner')

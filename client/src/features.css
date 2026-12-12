@@ -237,6 +237,9 @@
 .success-toast-icon { display: grid; width: 26px; height: 26px; flex: 0 0 26px; place-items: center; border-radius: 50%; background: #2e7d46; color: #fff; }
 .success-toast-close { width: 32px; height: 32px; flex: 0 0 32px; margin: -4px -6px -4px auto; border: 0; border-radius: 50%; background: transparent; color: inherit; font-size: 22px; transition: background .15s ease; }
 .success-toast-close:hover { background: rgb(31 90 51 / 14%); }
+.chat-notification-link { display: grid; flex: 1; min-width: 0; gap: 3px; color: inherit; text-decoration: none; }
+.chat-notification-link:hover b { text-decoration: underline; }
+.chat-notification-link span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* ---------- Results / matches ---------- */
 .result-panel { margin-top: 18px; border-top: 4px solid var(--gold-500); }
