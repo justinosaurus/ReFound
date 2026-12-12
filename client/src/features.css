@@ -1409,3 +1409,13 @@ html { scrollbar-width: thin; scrollbar-color: var(--maroon-700) transparent; }
   .staff-action-bar { flex-direction: column; }
   .staff-action { width: 100%; }
 }
+
+/* Resolved chats: make them stand out in the inbox */
+.chat-inbox-item-resolved, .chat-inbox-item-resolved.chat-inbox-item-unread {
+  border-left: 6px solid var(--success); background: linear-gradient(90deg, var(--success-container) 0, var(--surface) 55%);
+}
+.chat-inbox-item-resolved:hover { border-color: var(--success); }
+.status-badge.resolved.chat-resolved-badge {
+  display: inline-flex; align-items: center; gap: 5px; min-height: 28px; padding: 4px 12px 4px 9px;
+  border: 1px solid var(--success); background: var(--success); color: var(--on-success); font-size: 12px; letter-spacing: .02em;
+}

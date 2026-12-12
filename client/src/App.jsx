@@ -1295,6 +1295,7 @@ function ReportPage() {
   const cameraRequest = useRef(0);
   const formElement = useRef(null);
   const photoInput = useRef(null);
+  const cameraFallbackInput = useRef(null);
   const videoElement = useRef(null);
   const cameraStream = useRef(null);
 
@@ -1355,7 +1356,7 @@ function ReportPage() {
   async function openCamera() {
     setPhotoError("");
     if (!navigator.mediaDevices?.getUserMedia) {
-      setPhotoError("Camera capture is not available in this browser. Choose a photo instead.");
+      cameraFallbackInput.current?.click();
       return;
     }
     const requestId = ++cameraRequest.current;
@@ -1549,6 +1550,7 @@ function ReportPage() {
               <input ref={photoInput} name="photo" type="file" accept="image/jpeg,image/png,image/webp" aria-labelledby="photo-upload-label" aria-describedby={`photo-upload-help${photoError ? " photo-error" : ""}`} aria-invalid={Boolean(photoError)} onChange={choosePhoto} />
             </label>
             <button className="button button-light photo-camera-button" type="button" onClick={openCamera}>Take a photo with camera</button>
+            <input ref={cameraFallbackInput} className="sr-only" type="file" accept="image/*" capture="environment" tabIndex={-1} aria-hidden="true" onChange={choosePhoto} />
             {cameraOpen ? (
               <ModalDialog ariaLabel="Camera" panelClassName="camera-panel" backdropClassName="camera-modal-backdrop" onDismiss={closeCamera}>
                 <video ref={videoElement} autoPlay playsInline muted aria-label="Live camera preview" onLoadedMetadata={() => setCameraReady(true)} />
@@ -1876,6 +1878,7 @@ function ChatConversation({ conversation, onChanged, relatedChatCount = 1 }) {
   const videoElement = useRef(null);
   const cameraStream = useRef(null);
   const cameraRequest = useRef(0);
+  const cameraFallbackInput = useRef(null);
   const [message, setMessage] = useState("");
   const [photo, setPhoto] = useState(null);
   const [photoError, setPhotoError] = useState("");
@@ -1991,7 +1994,7 @@ function ChatConversation({ conversation, onChanged, relatedChatCount = 1 }) {
   async function openCamera() {
     setPhotoError("");
     if (!navigator.mediaDevices?.getUserMedia) {
-      setPhotoError("Camera capture is not available in this browser. Attach a photo instead.");
+      cameraFallbackInput.current?.click();
       return;
     }
     const requestId = ++cameraRequest.current;
@@ -2206,6 +2209,7 @@ function ChatConversation({ conversation, onChanged, relatedChatCount = 1 }) {
               <button className="button button-light chat-camera-trigger" type="button" onClick={openCamera} aria-label="Take a photo with camera" title="Take a photo with camera">
                 <CameraIcon />
               </button>
+              <input ref={cameraFallbackInput} className="sr-only" type="file" accept="image/*" capture="environment" tabIndex={-1} aria-hidden="true" onChange={choosePhoto} />
               <label className="sr-only" htmlFor={`chat-message-${conversation.id}`}>Message</label>
               <textarea id={`chat-message-${conversation.id}`} value={message} onChange={(event) => setMessage(event.target.value)} maxLength="2000" rows="1" placeholder={conversation.item_status === "resolved" ? "Item resolved. Message to arrange handover…" : "Write a message…"} />
               <button className="button button-dark chat-send-button" type="submit" disabled={saving || (!message.trim() && !photo)} aria-label={saving ? "Sending message" : "Send message"} title={saving ? "Sending message" : "Send message"}>
@@ -2458,14 +2462,14 @@ function ChatsPage() {
       {!loading && !conversations.length ? <div className="empty-state"><b>No conversations yet.</b><Link className="text-link" to="/browse">Browse listings <ArrowIcon /></Link></div> : null}
       <div className="chat-inbox-list">
         {conversations.map((conversation) => (
-          <Link className={`chat-inbox-item${conversation.unread_count ? " chat-inbox-item-unread" : ""}`} key={conversation.id} to={`/chats?conversation=${encodeURIComponent(conversation.id)}`}>
+          <Link className={`chat-inbox-item${conversation.unread_count ? " chat-inbox-item-unread" : ""}${conversation.item_status === "resolved" ? " chat-inbox-item-resolved" : ""}`} key={conversation.id} to={`/chats?conversation=${encodeURIComponent(conversation.id)}`}>
             <ChatThumbnail item={conversation} className="chat-inbox-thumbnail" />
             <span className="chat-inbox-content">
               <span className="chat-inbox-item-heading">
                 <b>{conversation.title}</b>
                 <span className="chat-inbox-badges">
                   <span className={`item-type ${conversation.type}`}>{conversation.type}</span>
-                  {conversation.item_status === "resolved" ? <span className="status-badge resolved">Resolved</span> : null}
+                  {conversation.item_status === "resolved" ? <span className="status-badge resolved chat-resolved-badge"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5" /></svg>Resolved</span> : null}
                 </span>
               </span>
               <span className="chat-inbox-participant">{conversation.participant_name}</span>
