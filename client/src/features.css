@@ -1310,7 +1310,7 @@ html { scrollbar-width: thin; scrollbar-color: var(--maroon-700) transparent; }
 /* ---------- Browse & listing card refinements ---------- */
 
 /* Consistent card rhythm: long descriptions collapse behind "Read more" */
-.item-description.clamped { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+.item-description.clamped { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; }
 .item-card .read-more { align-self: flex-start; margin: -8px 0 12px; }
 .item-card h2 { overflow-wrap: anywhere; }
 
