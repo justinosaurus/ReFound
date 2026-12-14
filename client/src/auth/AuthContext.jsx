@@ -6,6 +6,8 @@ const AuthContext = createContext({
   error: "",
   login: async () => {},
   register: async () => {},
+  resendVerification: async () => {},
+  requestPasswordReset: async () => {},
   signOut: async () => {},
 });
 
@@ -34,7 +36,13 @@ async function authRequest(path, options = {}) {
   } catch {
     throw new Error("The server returned an unreadable response.");
   }
-  if (!response.ok) throw new Error(payload.error || "The request could not be completed.");
+  if (!response.ok) {
+    const requestError = new Error(payload.error || "The request could not be completed.");
+    requestError.code = payload.code;
+    requestError.email = payload.email;
+    requestError.status = response.status;
+    throw requestError;
+  }
   return payload;
 }
 
@@ -59,6 +67,20 @@ export function AuthProvider({ children }) {
       .finally(() => setLoading(false));
   }, []);
 
+  // Keep tabs in sync: signing in (e.g. after email verification) or out in one tab updates the others.
+  useEffect(() => {
+    function onStorage(event) {
+      if (event.key !== accountTokenKey) return;
+      if (!event.newValue) {
+        setUser(null);
+        return;
+      }
+      authRequest("/auth/session").then((session) => setUser(session.user)).catch(() => {});
+    }
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
+
   async function establishSession(path, details) {
     setError("");
     const session = await authRequest(path, {
@@ -74,8 +96,28 @@ export function AuthProvider({ children }) {
     return establishSession("/auth/login", { identifier, password });
   }
 
-  function register(details) {
-    return establishSession("/auth/register", details);
+  // Registering does not sign the user in: they must verify their email first.
+  // Resolves to { verificationRequired, verificationEmailSent, email }.
+  async function register(details) {
+    setError("");
+    return authRequest("/auth/register", {
+      method: "POST",
+      body: JSON.stringify(details),
+    });
+  }
+
+  function resendVerification(identifier, password) {
+    return authRequest("/auth/resend-verification", {
+      method: "POST",
+      body: JSON.stringify({ identifier, password }),
+    });
+  }
+
+  function requestPasswordReset(identifier) {
+    return authRequest("/auth/forgot-password", {
+      method: "POST",
+      body: JSON.stringify({ identifier }),
+    });
   }
 
   async function signOut() {
@@ -97,7 +139,7 @@ export function AuthProvider({ children }) {
   }
 
   return (
-    <AuthContext.Provider value={{ user, loading, error, login, register, signOut }}>
+    <AuthContext.Provider value={{ user, loading, error, login, register, resendVerification, requestPasswordReset, signOut }}>
       {children}
     </AuthContext.Provider>
   );

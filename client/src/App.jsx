@@ -715,11 +715,132 @@ function ModerationAccountDetails({ profile, label }) {
   );
 }
 
+function MailIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="3" y="5" width="18" height="14" rx="2" />
+      <path d="m3 7 9 6 9-6" />
+    </svg>
+  );
+}
+
+function VerifyEmailScreen({ email, identifier, password, mode, sent, onBack }) {
+  const { login, resendVerification } = useAuth();
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState(
+    mode === "registered" && !sent ? "We couldn’t send the email automatically. Use “Resend email” below." : "",
+  );
+  const [checking, setChecking] = useState(false);
+  const [cooldown, setCooldown] = useState(0);
+  const [stopped, setStopped] = useState(false);
+  const busy = useRef(false);
+  const active = useRef(true);
+  const startedAt = useRef(Date.now());
+  const checkRef = useRef(null);
+
+  // Tries to sign in. Once the email is verified this succeeds, the session is created, and the
+  // page redirects. The password only lives in this component's memory and is never stored.
+  async function check(manual) {
+    if (busy.current || (stopped && !manual)) return;
+    busy.current = true;
+    if (manual) {
+      setChecking(true);
+      setError("");
+    }
+    try {
+      await login(identifier, password);
+    } catch (checkError) {
+      if (!active.current) return;
+      if (checkError.code === "email_not_verified") {
+        if (manual) setNotice("Not verified yet. Open the link in your email, then come back here.");
+      } else {
+        setError(checkError.message || "Could not check your verification status.");
+        setStopped(true);
+      }
+    } finally {
+      busy.current = false;
+      if (active.current) setChecking(false);
+    }
+  }
+  checkRef.current = check;
+
+  useEffect(() => {
+    active.current = true;
+    function tick() {
+      if (document.visibilityState !== "visible") return;
+      if (Date.now() - startedAt.current > 20 * 60 * 1000) return;
+      checkRef.current(false);
+    }
+    const interval = setInterval(tick, 5000);
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      active.current = false;
+      clearInterval(interval);
+      document.removeEventListener("visibilitychange", tick);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (cooldown <= 0) return undefined;
+    const timer = setTimeout(() => setCooldown((seconds) => seconds - 1), 1000);
+    return () => clearTimeout(timer);
+  }, [cooldown]);
+
+  async function resend() {
+    setError("");
+    setNotice("");
+    setCooldown(30);
+    try {
+      const result = await resendVerification(identifier, password);
+      if (result.alreadyVerified) {
+        setNotice("Your email is already verified. Signing you in…");
+        check(true);
+      } else {
+        setNotice("Verification email sent again. Check your inbox and spam folder.");
+      }
+    } catch (resendError) {
+      setCooldown(0);
+      setError(resendError.message || "Could not resend the verification email.");
+    }
+  }
+
+  return (
+    <section className="feature-form auth-status" aria-live="polite">
+      <div className="auth-status-icon"><MailIcon /></div>
+      <h2>Check your email</h2>
+      <p>
+        {mode === "registered" ? "We sent a verification link to " : "Your email address isn’t verified yet. We sent a link to "}
+        <b>{email}</b>.
+      </p>
+      <ol className="auth-steps">
+        <li>Open the verification email (check your spam folder too).</li>
+        <li>Select the verification link.</li>
+        <li>Come back to this page. You’ll be signed in automatically.</li>
+      </ol>
+      {!stopped ? <p className="auth-waiting"><span className="auth-spinner" aria-hidden="true" /> Waiting for verification…</p> : null}
+      <ErrorMessage>{error}</ErrorMessage>
+      {notice ? <p className="form-message success-message" role="status">{notice}</p> : null}
+      <div className="auth-status-actions">
+        <button className="button button-dark" type="button" disabled={checking} onClick={() => check(true)}>
+          {checking ? "Checking…" : "I’ve verified my email"}
+        </button>
+        <button className="button button-light" type="button" disabled={cooldown > 0} onClick={resend}>
+          {cooldown > 0 ? `Resend email (${cooldown}s)` : "Resend email"}
+        </button>
+        <button className="text-button" type="button" onClick={onBack}>Back to sign in</button>
+      </div>
+      <p>Closed this page? Verify your email, then sign in again.</p>
+    </section>
+  );
+}
+
 function SignInPage() {
-  const { user, loading, error: stateError, login, register } = useAuth();
+  const { user, loading, error: stateError, login, register, requestPasswordReset } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
-  const [creatingAccount, setCreatingAccount] = useState(false);
+  const [view, setView] = useState("signin"); // signin | register | forgot | forgot-sent | verify
+  const [verification, setVerification] = useState(null);
+  const [submitting, setSubmitting] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [guestConfirmationOpen, setGuestConfirmationOpen] = useState(false);
@@ -731,6 +852,12 @@ function SignInPage() {
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState(() => {
+    const params = new URLSearchParams(location.search);
+    if (params.get("verified")) return "Your email is verified. Sign in to continue.";
+    if (params.get("reset")) return "Your password was updated. Sign in with your new password.";
+    return "";
+  });
   const requestedDestination = location.state?.from;
   const destination = user?.role === "staff"
     ? "/staff"
@@ -742,26 +869,39 @@ function SignInPage() {
     if (!loading && user) navigate(destination, { replace: true });
   }, [destination, loading, navigate, user]);
 
+  function switchView(nextView) {
+    setView(nextView);
+    setConfirmPassword("");
+    setError("");
+    setNotice("");
+  }
+
   async function submitPassword(event) {
     event.preventDefault();
     setError("");
+    setNotice("");
+    setSubmitting(true);
     try {
-      let authenticatedUser;
-      if (creatingAccount) {
+      if (view === "register") {
         if (password !== confirmPassword) {
           setError("Passwords do not match.");
           return;
         }
-        authenticatedUser = await register({
+        const registration = await register({
           username: username.trim(),
           email: email.trim(),
           password,
           firstName: firstName.trim(),
           lastName: lastName.trim(),
         });
-      } else {
-        authenticatedUser = await login(identifier.trim(), password);
+        // Registration doesn't sign the user in; they verify their email on a dedicated screen.
+        const registeredEmail = registration.email || email.trim();
+        setVerification({ email: registeredEmail, identifier: registeredEmail, mode: "registered", sent: registration.verificationEmailSent });
+        setConfirmPassword("");
+        setView("verify");
+        return;
       }
+      const authenticatedUser = await login(identifier.trim(), password);
       const returnTo = authenticatedUser.role === "staff"
         ? "/staff"
         : requestedDestination
@@ -769,88 +909,156 @@ function SignInPage() {
           : "/browse";
       navigate(returnTo, { replace: true });
     } catch (authError) {
-      setError(authError.message || "Authentication failed. Please try again.");
+      if (authError.code === "email_not_verified") {
+        setVerification({
+          email: authError.email || identifier.trim(),
+          identifier: identifier.trim(),
+          mode: "unverified",
+          sent: true,
+        });
+        setView("verify");
+      } else {
+        setError(authError.message || "Authentication failed. Please try again.");
+      }
+    } finally {
+      setSubmitting(false);
     }
   }
 
+  async function submitForgotPassword(event) {
+    event.preventDefault();
+    setError("");
+    setSubmitting(true);
+    try {
+      await requestPasswordReset(identifier.trim());
+      setView("forgot-sent");
+    } catch (resetError) {
+      setError(resetError.message || "Could not send the reset email. Please try again.");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  const registering = view === "register";
+  const intro = {
+    signin: ["Sign in to ReFound", "Sign in to post reports and manage your listings."],
+    register: ["Create your account", "Create an account to post reports and manage your listings. We’ll email you a link to verify your address."],
+    forgot: ["Reset your password", "Enter your username or email and we’ll send you a link to choose a new password."],
+    "forgot-sent": ["Check your email", "Follow the link we sent to choose a new password."],
+    verify: ["Verify your email", "One quick step before you can sign in."],
+  }[view];
+
   return (
     <main className="feature-page page-width">
-      <PageIntro label="Account" description="Sign in to post reports and manage your listings.">
-        Sign in to ReFound
-      </PageIntro>
-      <section className="feature-form auth-form">
-        <ErrorMessage>{stateError || error}</ErrorMessage>
-        <form onSubmit={submitPassword}>
-          {creatingAccount ? (
-            <>
-              <label>Username
-                <input
-                  autoComplete="username"
-                  placeholder="Choose a username"
-                  required
-                  minLength="3"
-                  maxLength="30"
-                  pattern="[A-Za-z0-9_.-]+"
-                  title="Use 3 to 30 letters, numbers, dots, underscores, or hyphens."
-                  value={username}
-                  onChange={(event) => setUsername(event.target.value)}
-                />
-              </label>
-              <label>Email address
-                <input type="email" autoComplete="email" placeholder="example@email.com" required maxLength="254" value={email} onChange={(event) => setEmail(event.target.value)} />
-              </label>
-            </>
-          ) : (
+      <PageIntro label="Account" description={intro[1]}>{intro[0]}</PageIntro>
+
+      {view === "verify" && verification ? (
+        <VerifyEmailScreen
+          email={verification.email}
+          identifier={verification.identifier}
+          password={password}
+          mode={verification.mode}
+          sent={verification.sent}
+          onBack={() => { setPassword(""); setVerification(null); switchView("signin"); }}
+        />
+      ) : null}
+
+      {view === "forgot" ? (
+        <section className="feature-form auth-form">
+          <ErrorMessage>{error}</ErrorMessage>
+          <form onSubmit={submitForgotPassword}>
             <label>Username or email address
               <input autoComplete="username" placeholder="Username or email address" required maxLength="254" value={identifier} onChange={(event) => setIdentifier(event.target.value)} />
             </label>
-          )}
-          {creatingAccount ? (
-            <>
-              <RegistrationProfileFields
-                firstName={firstName}
-                lastName={lastName}
-                onFirstNameChange={setFirstName}
-                onLastNameChange={setLastName}
-              />
-              <p className="privacy-note">Your name is visible only to the moderation team and won’t appear on public listings.</p>
-            </>
-          ) : null}
-          <label>Password
-            <span className="password-field">
-              <input type={showPassword ? "text" : "password"} autoComplete={creatingAccount ? "new-password" : "current-password"} placeholder="Password" required minLength="6" maxLength="128" value={password} onChange={(event) => setPassword(event.target.value)} />
-              <button className="password-toggle" type="button" onClick={() => setShowPassword((visible) => !visible)} aria-label={showPassword ? "Hide password" : "Show password"} aria-pressed={showPassword} title={showPassword ? "Hide password" : "Show password"}>
-                <EyeIcon off={showPassword} />
-              </button>
-            </span>
-          </label>
-          {creatingAccount ? (
-            <label>Confirm password
+            <button className="button button-dark" type="submit" disabled={submitting}>
+              {submitting ? "Sending…" : "Send reset link"}
+            </button>
+            <button className="text-button" type="button" onClick={() => switchView("signin")}>Back to sign in</button>
+          </form>
+        </section>
+      ) : null}
+
+      {view === "forgot-sent" ? (
+        <section className="feature-form auth-status" aria-live="polite">
+          <div className="auth-status-icon"><MailIcon /></div>
+          <h2>Check your email</h2>
+          <p>If an account matches <b>{identifier.trim()}</b>, we’ve sent a link to reset its password. It may take a minute to arrive, so check your spam folder too.</p>
+          <div className="auth-status-actions">
+            <button className="button button-dark" type="button" onClick={() => switchView("signin")}>Back to sign in</button>
+            <button className="text-button" type="button" onClick={() => switchView("forgot")}>Use a different username or email</button>
+          </div>
+        </section>
+      ) : null}
+
+      {view === "signin" || view === "register" ? (
+        <section className="feature-form auth-form">
+          <div className="auth-tabs" role="tablist" aria-label="Account">
+            <button className="auth-tab" type="button" role="tab" aria-selected={!registering} onClick={() => switchView("signin")}>Sign in</button>
+            <button className="auth-tab" type="button" role="tab" aria-selected={registering} onClick={() => switchView("register")}>Create account</button>
+          </div>
+          <ErrorMessage>{stateError || error}</ErrorMessage>
+          {notice ? <p className="form-message success-message" role="status">{notice}</p> : null}
+          <form onSubmit={submitPassword}>
+            {registering ? (
+              <>
+                <label>Username
+                  <input
+                    autoComplete="username"
+                    placeholder="Choose a username"
+                    required
+                    minLength="3"
+                    maxLength="30"
+                    pattern="[A-Za-z0-9_.-]+"
+                    title="Use 3 to 30 letters, numbers, dots, underscores, or hyphens."
+                    value={username}
+                    onChange={(event) => setUsername(event.target.value)}
+                  />
+                </label>
+                <label>Email address
+                  <input type="email" autoComplete="email" placeholder="example@email.com" required maxLength="254" value={email} onChange={(event) => setEmail(event.target.value)} />
+                </label>
+                <RegistrationProfileFields
+                  firstName={firstName}
+                  lastName={lastName}
+                  onFirstNameChange={setFirstName}
+                  onLastNameChange={setLastName}
+                />
+                <p className="privacy-note">Your name is visible only to the moderation team and won’t appear on public listings.</p>
+              </>
+            ) : (
+              <label>Username or email address
+                <input autoComplete="username" placeholder="Username or email address" required maxLength="254" value={identifier} onChange={(event) => setIdentifier(event.target.value)} />
+              </label>
+            )}
+            <label>Password
               <span className="password-field">
-                <input type={showConfirmPassword ? "text" : "password"} autoComplete="new-password" placeholder="Confirm password" required minLength="6" maxLength="128" value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} />
-                <button className="password-toggle" type="button" onClick={() => setShowConfirmPassword((visible) => !visible)} aria-label={showConfirmPassword ? "Hide password" : "Show password"} aria-pressed={showConfirmPassword} title={showConfirmPassword ? "Hide password" : "Show password"}>
-                  <EyeIcon off={showConfirmPassword} />
+                <input type={showPassword ? "text" : "password"} autoComplete={registering ? "new-password" : "current-password"} placeholder="Password" required minLength="6" maxLength="128" value={password} onChange={(event) => setPassword(event.target.value)} />
+                <button className="password-toggle" type="button" onClick={() => setShowPassword((visible) => !visible)} aria-label={showPassword ? "Hide password" : "Show password"} aria-pressed={showPassword} title={showPassword ? "Hide password" : "Show password"}>
+                  <EyeIcon off={showPassword} />
                 </button>
               </span>
             </label>
-          ) : null}
-          <button className="button button-dark" type="submit" disabled={loading}>
-            {creatingAccount ? "Create account" : "Sign in"}
-          </button>
-          {!creatingAccount ? (
-            <>
-              <button className="text-button" type="button" disabled title="Password recovery is unavailable in the offline demo" aria-label="Forgot password? Password recovery is unavailable in the offline demo">
-                Forgot password?
-              </button>
-              <p className="privacy-note">Password recovery is unavailable in the offline demo.</p>
-            </>
-          ) : null}
-          <button className="text-button" type="button" onClick={() => { setCreatingAccount(!creatingAccount); setConfirmPassword(""); setError(""); }}>
-            {creatingAccount ? "Already have an account? Sign in" : "New to ReFound? Create an account"}
-          </button>
-        </form>
-      </section>
-      {!loading && !user ? (
+            {registering ? (
+              <label>Confirm password
+                <span className="password-field">
+                  <input type={showConfirmPassword ? "text" : "password"} autoComplete="new-password" placeholder="Confirm password" required minLength="6" maxLength="128" value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} />
+                  <button className="password-toggle" type="button" onClick={() => setShowConfirmPassword((visible) => !visible)} aria-label={showConfirmPassword ? "Hide password" : "Show password"} aria-pressed={showConfirmPassword} title={showConfirmPassword ? "Hide password" : "Show password"}>
+                    <EyeIcon off={showConfirmPassword} />
+                  </button>
+                </span>
+              </label>
+            ) : null}
+            <button className="button button-dark" type="submit" disabled={loading || submitting}>
+              {submitting ? "Please wait…" : registering ? "Create account" : "Sign in"}
+            </button>
+            {!registering ? (
+              <button className="text-button" type="button" onClick={() => switchView("forgot")}>Forgot password?</button>
+            ) : null}
+          </form>
+        </section>
+      ) : null}
+
+      {!loading && !user && (view === "signin" || view === "register") ? (
         <div className="guest-entry-actions">
           <button className="button button-light" type="button" onClick={() => setGuestConfirmationOpen(true)}>Continue as a guest</button>
         </div>

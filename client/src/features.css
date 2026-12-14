@@ -1419,3 +1419,23 @@ html { scrollbar-width: thin; scrollbar-color: var(--maroon-700) transparent; }
   display: inline-flex; align-items: center; gap: 5px; min-height: 28px; padding: 4px 12px 4px 9px;
   border: 1px solid var(--success); background: var(--success); color: var(--on-success); font-size: 12px; letter-spacing: .02em;
 }
+
+/* ---------- Auth: tabs and email screens ---------- */
+.auth-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 4px; border-radius: 12px; background: var(--maroon-100); }
+.auth-tab { min-height: 44px; border: 0; border-radius: 9px; background: transparent; color: var(--maroon-800); font-size: 14px; font-weight: 800; transition: background-color .15s ease, color .15s ease; }
+.auth-tab:hover:not([aria-selected="true"]) { background: rgb(255 255 255 / 60%); }
+.auth-tab[aria-selected="true"] { background: var(--maroon-800); color: #fff; box-shadow: var(--shadow); }
+.auth-status { display: grid; justify-items: center; gap: 14px; text-align: center; border-top: 4px solid var(--gold-500); }
+.auth-status-icon { width: 72px; height: 72px; display: grid; place-items: center; border: 2px solid var(--gold-500); border-radius: 50%; background: var(--gold-100); color: var(--maroon-800); }
+.auth-status-icon svg { width: 34px; height: 34px; }
+.auth-status h2 { margin: 0; font: 800 22px Manrope, sans-serif; }
+.auth-status p { margin: 0; color: var(--muted); font-size: 14px; line-height: 1.6; overflow-wrap: anywhere; }
+.auth-status p b { color: var(--ink); }
+.auth-steps { width: 100%; margin: 0; padding: 14px 16px 14px 36px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-container); color: var(--ink); font-size: 14px; line-height: 1.6; text-align: left; }
+.auth-steps li + li { margin-top: 4px; }
+.auth-waiting { display: inline-flex; align-items: center; gap: 10px; color: var(--maroon-800) !important; font-weight: 700; }
+.auth-spinner { width: 16px; height: 16px; border: 3px solid var(--maroon-100); border-top-color: var(--maroon-700); border-radius: 50%; animation: auth-spin .9s linear infinite; }
+@keyframes auth-spin { to { transform: rotate(360deg); } }
+.auth-status-actions { width: 100%; display: grid; justify-items: center; gap: 10px; }
+.auth-status-actions .button { width: 100%; }
+.auth-status .form-message { margin: 0; }
