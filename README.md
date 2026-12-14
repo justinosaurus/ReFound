@@ -74,7 +74,7 @@ For an offline presentation, install dependencies and prepare the local MySQL da
 - Listing owners are identified by their username and may add an optional public contact method. Account emails remain private.
 - Item-specific private chat is available to signed-in users and guests. Guest access persists in this browser through an HttpOnly cookie; clearing browser data or changing devices may remove access. The Chats page lists conversations for return visits.
 - Unread chat messages appear as a badge in the Chats navigation and trigger a short in-app notification. Opening a conversation marks its messages as read.
-- Visitors can report listings or chats. Moderators can approve or hide listings, approve owner-submitted edits, and review or dismiss reports. Account suspension and deletion controls are not available.
+- Visitors can report listings or chats. Moderators can approve, reject, or hide listings, approve or reject owner-submitted edits, and review or dismiss reports. Staff never edit listing contents on behalf of users. Account suspension and deletion controls are not available.
 - Staff do not receive, store, verify, hand off, resolve, or reopen items and do not review claims. Item owners and interested people coordinate through chat.
 
 Account sessions expire after eight hours and are cleared when the API restarts. The app does not send email notifications or password reset links.
@@ -91,12 +91,12 @@ Account sessions expire after eight hours and are cleared when the API restarts.
 - `POST /api/items/:id/report` — report a published listing for moderator review; rate limited.
 - `GET /api/manage/:id` — get a managed listing; requires the owner’s local account session for account-owned reports or `X-Management-Token` for legacy reports.
 - `GET /api/manage/moderation` — retrieve warnings for the signed-in account.
-- `PATCH /api/manage/:id/edit`, `/resolve`, and `/remove` — submit a listing edit for review, resolve it, or remove it as its owner.
-- `POST /api/chat/conversations`, `GET /api/chat/conversations`, and `GET/POST /api/chat/conversations/:id/messages` — create, list, and use an item-specific chat as an authorized participant.
-- `POST /api/chat/conversations/:id/report` and `/block` — report or block a conversation.
+- `PATCH /api/manage/:id/edit`, `/resolve`, `/reopen`, and `DELETE /api/manage/:id` — submit a listing edit for review, resolve or reopen it, or soft-delete it (`moderation_status = 'removed'`, `status = 'resolved'`) as its owner.
+- `GET /api/chat/events`, `POST /api/chat/conversations`, `GET /api/chat/conversations`, and `GET/POST /api/chat/conversations/:id/messages` — subscribe to real-time chat events (SSE), create, list, and use an item-specific chat as an authorized participant.
+- `POST /api/chat/conversations/:id/report`, `/block`, `/resolve`, and `/reopen` — report or block a conversation, or resolve/reopen the associated listing as its owner.
 - `POST /api/staff/auth/login`, `GET /api/staff/auth/session`, `POST /api/staff/auth/logout` — staff session lifecycle.
-- `GET /api/staff/items?status=pending_review|published|rejected|hidden|removed|all` — moderation listing queue; requires a staff bearer token.
-- `PATCH /api/staff/items/:id/moderation` and `GET/PATCH /api/staff/revisions...` — approve or hide listings and approve owner-submitted edits. Moderation results include linked account details for staff.
+- `GET /api/staff/summary` and `GET /api/staff/items?status=pending_review|published|rejected|hidden|removed|all` — moderation queue counts and listing queue; requires a staff bearer token.
+- `PATCH /api/staff/items/:id/moderation` and `GET /api/staff/revisions`, `PATCH /api/staff/revisions/:id/moderation` — approve, reject, or hide listings and approve or reject owner-submitted edits (reason required for reject/hide). Direct staff edits to listing contents are disabled.
 - `GET/PATCH /api/staff/listing-reports...` — review or dismiss listing reports.
 - `GET /api/chat/moderation/reports`, `/conversations/:id`, and `PATCH /reports/:id` under `/api/chat` — inspect only conversations with an open report, record access, and close reports.
 

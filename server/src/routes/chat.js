@@ -227,14 +227,13 @@ router.get("/conversations", asyncHandler(async (req, res) => {
      ORDER BY c.updated_at DESC LIMIT 100`,
     [identity.key, legacyOwnerKey, identity.key, legacyOwnerKey, identity.key, identity.key, legacyOwnerKey],
   );
-  await Promise.all(rows.map((conversation) => ensureParticipant(conversation.id, activeParticipant)));
   let unreadByConversation = new Map();
   if (rows.length) {
     const placeholders = rows.map(() => "?").join(", ");
     const [unreadRows] = await pool.execute(
       `SELECT c.id, COUNT(m.id) AS unread_count
        FROM chat_conversations c
-       JOIN chat_participants p
+       LEFT JOIN chat_participants p
          ON p.conversation_id = c.id
          AND p.participant_kind = ?
          AND p.participant_key_hash = ?

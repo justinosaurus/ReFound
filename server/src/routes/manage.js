@@ -110,7 +110,8 @@ router.patch("/:id/edit", asyncHandler(async (req, res) => {
   const location = requiredText(req.body.location, "Location", 160);
   if (!validDate(req.body.eventDate)) throw invalid("Enter a valid item date.");
   const publicContact = typeof req.body.publicContact === "string" ? req.body.publicContact.trim().slice(0, 254) : "";
-  await transaction(async (connection) => {
+  const authorName = req.accountUser?.username || item.public_name || "Listing Owner";
+  const currentItem = await transaction(async (connection) => {
     const [items] = await connection.execute(
       "SELECT status, moderation_status FROM items WHERE id = ? FOR UPDATE",
       [id],
@@ -129,10 +130,14 @@ router.patch("/:id/edit", asyncHandler(async (req, res) => {
       `INSERT INTO listing_revisions
         (item_id, title, description, category, location, event_date, public_name, public_contact, photo_url)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [id, title, description, category, location, req.body.eventDate, req.accountUser.username, publicContact, item.photo_url],
+      [id, title, description, category, location, req.body.eventDate, authorName, publicContact, item.photo_url],
     );
+    return items[0];
   });
-  res.status(202).json({ item: { id, status: "pending_review", moderation_status: "published" }, revisionStatus: "pending_review" });
+  res.status(202).json({
+    item: { id, status: currentItem.status, moderation_status: currentItem.moderation_status },
+    revisionStatus: "pending_review",
+  });
 }));
 
 router.patch("/:id/resolve", asyncHandler(async (req, res) => {

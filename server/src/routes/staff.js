@@ -2,7 +2,6 @@ const express = require("express");
 const pool = require("../config/db");
 const { loadAccountProfiles } = require("../lib/userProfiles");
 const { requireStaff } = require("../lib/localAuth");
-const { isItemCategory } = require("../lib/itemCategories");
 
 const router = express.Router();
 const statuses = ["pending_review", "published", "rejected", "hidden", "removed"];
@@ -42,19 +41,6 @@ function conflict(message) {
   const error = new Error(message);
   error.status = 409;
   return error;
-}
-
-function requiredText(value, field, maxLength) {
-  if (typeof value !== "string" || !value.trim() || value.trim().length > maxLength) {
-    throw invalid(`${field} is required and must be at most ${maxLength} characters.`);
-  }
-  return value.trim();
-}
-
-function validDate(value) {
-  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-  const date = new Date(`${value}T00:00:00.000Z`);
-  return !Number.isNaN(date.valueOf()) && date.toISOString().slice(0, 10) === value;
 }
 
 async function attachAccountProfiles(records, profileFields, additionalUids = []) {
@@ -162,77 +148,6 @@ router.patch("/items/:id/moderation", asyncHandler(async (req, res) => {
   res.json({ item: { id, moderation_status: moderationStatus, moderation_reason: reason } });
 }));
 
-router.patch("/items/:id", asyncHandler(async (req, res) => {
-  const id = parseId(req.params.id);
-  if (!id) throw invalid("Item ID is invalid.");
-  if (!req.body || typeof req.body !== "object" || Array.isArray(req.body)) {
-    throw invalid("Request body must be a JSON object.");
-  }
-
-  const title = requiredText(req.body.title, "Title", 120);
-  const description = requiredText(req.body.description, "Description", 2000);
-  const category = requiredText(req.body.category, "Category", 60);
-  if (!isItemCategory(category)) throw invalid("Choose a valid item category.");
-  const location = requiredText(req.body.location, "Location", 160);
-  if (!validDate(req.body.eventDate)) throw invalid("Enter a valid item date.");
-  const publicContact = typeof req.body.publicContact === "string"
-    ? req.body.publicContact.trim().slice(0, 254)
-    : "";
-
-  await transaction(async (connection) => {
-    const [items] = await connection.execute(
-      "SELECT id, status, moderation_status FROM items WHERE id = ? FOR UPDATE",
-      [id],
-    );
-    const item = items[0];
-    if (!item) throw conflict("Listing not found.");
-    if (item.status === "resolved" || item.moderation_status === "removed") {
-      throw conflict("Resolved or removed listings cannot be edited.");
-    }
-
-    const [pendingRevisions] = await connection.execute(
-      "SELECT id FROM listing_revisions WHERE item_id = ? AND status = 'pending_review' FOR UPDATE",
-      [id],
-    );
-    if (pendingRevisions.length) {
-      const supersededReason = "Superseded by a staff edit.";
-      await connection.execute(
-        `UPDATE listing_revisions SET status = 'rejected', moderation_reason = ?
-         WHERE item_id = ? AND status = 'pending_review'`,
-        [supersededReason, id],
-      );
-      for (const revision of pendingRevisions) {
-        await connection.execute(
-          "INSERT INTO moderation_actions (actor_user_uid, actor_username, target_type, target_id, action, reason) VALUES (?, ?, 'listing_revision', ?, 'supersede', ?)",
-          [req.accountUser.uid, req.accountUser.username, String(revision.id), supersededReason],
-        );
-      }
-    }
-
-    await connection.execute(
-      `UPDATE items SET title = ?, description = ?, category = ?, location = ?, event_date = ?,
-       public_contact = ? WHERE id = ?`,
-      [title, description, category, location, req.body.eventDate, publicContact, id],
-    );
-    await connection.execute(
-      "INSERT INTO moderation_actions (actor_user_uid, actor_username, target_type, target_id, action, reason) VALUES (?, ?, 'listing', ?, 'edit', NULL)",
-      [req.accountUser.uid, req.accountUser.username, String(id)],
-    );
-  });
-
-  res.json({
-    item: {
-      id,
-      title,
-      description,
-      category,
-      location,
-      event_date: req.body.eventDate,
-      public_contact: publicContact,
-    },
-  });
-}));
-
 router.get("/revisions", asyncHandler(async (req, res) => {
   const [revisions] = await pool.execute(
     `SELECT r.id, r.item_id, r.title, r.description, r.category, r.location, r.event_date,
@@ -304,8 +219,15 @@ router.patch("/revisions/:id/moderation", asyncHandler(async (req, res) => {
   const revisionId = parseId(req.params.id);
   if (!revisionId) throw invalid("Revision ID is invalid.");
   const action = req.body?.action;
-  const reason = null;
-  if (action !== "approve") throw invalid("Revision action must be approve.");
+  const reason = typeof req.body?.reason === "string" && req.body.reason.trim()
+    ? req.body.reason.trim().slice(0, 1000)
+    : null;
+  if (!["approve", "reject"].includes(action)) {
+    throw invalid("Revision action must be approve or reject.");
+  }
+  if (action === "reject" && !reason) {
+    throw invalid("A reason is required to reject a revision.");
+  }
   await transaction(async (connection) => {
     const [revisions] = await connection.execute(
       "SELECT * FROM listing_revisions WHERE id = ? AND status = 'pending_review' FOR UPDATE",
@@ -360,6 +282,7 @@ router.patch("/revisions/:id/moderation", asyncHandler(async (req, res) => {
       [req.accountUser.uid, req.accountUser.username, String(revisionId), action, reason],
     );
   });
+  res.json({ revision: { id: revisionId, status: action, reason } });
 }));
 
 module.exports = router;

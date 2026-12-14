@@ -393,6 +393,10 @@ function UiIcon({ name }) {
     close: <><path d="m6 6 12 12M18 6 6 18" /></>,
     back: <path d="m15 18-6-6 6-6" />,
     chat: <><path d="M21 15a4 4 0 0 1-4 4H8l-5 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4Z" /><path d="M8 11h8M8 15h5" /></>,
+    plus: <path d="M12 5v14M5 12h14" />,
+    shield: <path d="M12 3 4 7v5c0 5 3.5 8.5 8 10 4.5-1.5 8-5 8-10V7l-8-4Z" />,
+    expand: <><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" /></>,
+    alert: <><circle cx="12" cy="12" r="9" /><path d="M12 8v4M12 16h.01" /></>,
   };
 
   return (
@@ -439,10 +443,7 @@ function HeaderSearch() {
   );
 }
 
-function Header() {
-  const { user, signOut } = useAuth();
-  const [authError, setAuthError] = useState("");
-  const [accountOpen, setAccountOpen] = useState(false);
+function useUnreadChatCount() {
   const [unreadChatCount, setUnreadChatCount] = useState(0);
   const [chatNotification, setChatNotification] = useState(null);
   const previousUnreadChatCount = useRef(null);
@@ -498,6 +499,14 @@ function Header() {
     return () => window.clearTimeout(timer);
   }, [chatNotification]);
 
+  return { unreadChatCount, chatNotification, dismissChatNotification: () => setChatNotification(null) };
+}
+
+function Header({ unreadChatCount, chatNotification, dismissChatNotification }) {
+  const { user, signOut } = useAuth();
+  const [authError, setAuthError] = useState("");
+  const [accountOpen, setAccountOpen] = useState(false);
+
   async function handleSignOut() {
     setAuthError("");
     try {
@@ -527,7 +536,13 @@ function Header() {
         </nav>
         <div className="header-auth">
           {user
-            ? <button className="account-trigger" type="button" aria-label="Open account menu" aria-expanded={accountOpen} aria-controls="account-drawer" onClick={() => setAccountOpen(!accountOpen)}><AccountIcon /></button>
+            ? (
+              <button className="account-trigger account-pill" type="button" aria-label="Open account menu" aria-expanded={accountOpen} aria-controls="account-drawer" onClick={() => setAccountOpen(!accountOpen)}>
+                <AccountIcon />
+                <span className="account-pill-name">{user.username}</span>
+                {user.role === "staff" ? <span className="account-role-dot" aria-label="Staff" title="Staff" /> : null}
+              </button>
+            )
             : <Link className="header-auth-button" to="/sign-in">Sign in</Link>}
         </div>
         <Link className="nav-cta" to="/report?type=lost">Report an Item <ArrowIcon /></Link>
@@ -559,14 +574,47 @@ function Header() {
       {chatNotification ? (
         <div className="success-toast chat-notification-toast" role="status" aria-live="polite">
           <span className="success-toast-icon" aria-hidden="true">💬</span>
-          <Link className="chat-notification-link" to={`/chats?conversation=${encodeURIComponent(chatNotification.conversation.id)}`} onClick={() => setChatNotification(null)}>
+          <Link className="chat-notification-link" to={`/chats?conversation=${encodeURIComponent(chatNotification.conversation.id)}`} onClick={dismissChatNotification}>
             <b>{chatNotification.conversation.last_message_sender || chatNotification.conversation.participant_name}</b>
             <span>{chatNotification.conversation.last_message || (chatNotification.conversation.last_message_photo ? "Shared a photo" : `${chatNotification.addedCount} new ${chatNotification.addedCount === 1 ? "message" : "messages"}`)}</span>
           </Link>
-          <button className="success-toast-close" type="button" aria-label="Dismiss chat notification" onClick={() => setChatNotification(null)}>×</button>
+          <button className="success-toast-close" type="button" aria-label="Dismiss chat notification" onClick={dismissChatNotification}>×</button>
         </div>
       ) : null}
     </header>
+  );
+}
+
+function MobileBottomNav({ unreadChatCount }) {
+  const { user } = useAuth();
+  return (
+    <nav className="mobile-bottom-nav" aria-label="Mobile navigation">
+      <NavLink to="/browse" className={({ isActive }) => `mobile-nav-item${isActive ? " active" : ""}`}>
+        <span className="mobile-nav-pill"><UiIcon name="browse" /></span>
+        <span>Browse</span>
+      </NavLink>
+      <NavLink to="/report" className={({ isActive }) => `mobile-nav-item${isActive ? " active" : ""}`}>
+        <span className="mobile-nav-pill"><UiIcon name="report" /></span>
+        <span>Report</span>
+      </NavLink>
+      <NavLink to="/manage" className={({ isActive }) => `mobile-nav-item${isActive ? " active" : ""}`}>
+        <span className="mobile-nav-pill"><UiIcon name="manage" /></span>
+        <span>My Reports</span>
+      </NavLink>
+      <NavLink to="/chats" className={({ isActive }) => `mobile-nav-item${isActive ? " active" : ""}`}>
+        <span className="mobile-nav-pill">
+          <UiIcon name="chats" />
+          {unreadChatCount ? <span className="mobile-nav-badge" aria-label={`${unreadChatCount} unread chat messages`}>{unreadChatCount > 99 ? "99+" : unreadChatCount}</span> : null}
+        </span>
+        <span>Chats</span>
+      </NavLink>
+      {user?.role === "staff" ? (
+        <NavLink to="/staff" className={({ isActive }) => `mobile-nav-item${isActive ? " active" : ""}`}>
+          <span className="mobile-nav-pill"><UiIcon name="shield" /></span>
+          <span>Staff</span>
+        </NavLink>
+      ) : null}
+    </nav>
   );
 }
 
@@ -950,6 +998,13 @@ function SignInPage() {
 
   return (
     <main className="feature-page page-width">
+      <div className="auth-brand-header">
+        <img className="auth-brand-logo" src="/zppsu-logo.png" alt="Zamboanga Peninsula Polytechnic State University" />
+        <div>
+          <b>ReFound</b>
+          <span>ZPPSU Campus Lost &amp; Found</span>
+        </div>
+      </div>
       <PageIntro label="Account" description={intro[1]}>{intro[0]}</PageIntro>
 
       {view === "verify" && verification ? (
@@ -1206,6 +1261,156 @@ function ItemCardSkeleton() {
   );
 }
 
+function formatRelativeTimestamp(value) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "Recently";
+  const diffMs = Date.now() - date.getTime();
+  const minutes = Math.floor(diffMs / 60000);
+  if (minutes < 1) return "Just now";
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h ago`;
+  const days = Math.floor(hours / 24);
+  if (days === 1) return "Yesterday";
+  if (days <= 30) return `${days}d ago`;
+  return date.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+}
+
+function ItemDetailModal({ item, onClose, onMessageOwner, startingChat, chatError }) {
+  const [imageZoomed, setImageZoomed] = useState(false);
+  const [reportOpen, setReportOpen] = useState(false);
+  const [reportReason, setReportReason] = useState("");
+  const [reportError, setReportError] = useState("");
+  const [reportMessage, setReportMessage] = useState("");
+  const [sendingReport, setSendingReport] = useState(false);
+
+  async function submitReport(event) {
+    event.preventDefault();
+    setReportError("");
+    setReportMessage("");
+    setSendingReport(true);
+    try {
+      await apiRequest(`/items/${item.id}/report`, {
+        method: "POST",
+        body: JSON.stringify({ reason: reportReason }),
+      });
+      setReportReason("");
+      setReportOpen(false);
+      setReportMessage("Listing reported for moderator review.");
+    } catch (requestError) {
+      setReportError(requestError.message);
+    } finally {
+      setSendingReport(false);
+    }
+  }
+
+  return (
+    <ModalDialog
+      id={`item-detail-${item.id}`}
+      ariaLabelledby={`item-detail-title-${item.id}`}
+      panelClassName="item-detail-modal"
+      backdropClassName="item-detail-backdrop"
+      onDismiss={onClose}
+    >
+      <div className="item-detail-header">
+        <div className="item-card-tags">
+          <span className={`item-type ${item.type}`}>{item.type}</span>
+          <span className="item-category-chip">{item.category}</span>
+          <span className="item-time-chip">{formatRelativeTimestamp(item.created_at || item.event_date)}</span>
+        </div>
+        <button className="account-close" type="button" aria-label="Close item details" onClick={onClose}>
+          <UiIcon name="close" />
+        </button>
+      </div>
+
+      <div className="item-detail-body">
+        {item.photo_url ? (
+          <button
+            type="button"
+            className={`item-detail-hero-btn${imageZoomed ? " zoomed" : ""}`}
+            onClick={() => setImageZoomed((prev) => !prev)}
+            aria-label={imageZoomed ? "Shrink photo" : "Expand photo"}
+            aria-expanded={imageZoomed}
+          >
+            <img className="item-detail-hero" src={itemPhotoUrl(item.photo_url)} alt={`Photo of ${item.title}`} />
+            <span className="item-detail-zoom-pill">
+              <UiIcon name="expand" />
+              {imageZoomed ? "Fit view" : "Tap to expand"}
+            </span>
+          </button>
+        ) : null}
+
+        <h2 id={`item-detail-title-${item.id}`}>{item.title}</h2>
+        <p className="item-detail-description">{item.description}</p>
+        <ItemDetails item={item} />
+
+        <div className="privacy-boundary-banner" role="note">
+          <UiIcon name="shield" />
+          <div>
+            <b>Privacy boundary</b>
+            <p>
+              Public contact is visible to all visitors. Or start a private chat below.
+              {item.public_name || item.public_contact ? (
+                <span className="privacy-contact-line">
+                  Posted by <b>{item.public_name || "Listing Owner"}</b>
+                  {item.public_contact ? ` · ${item.public_contact}` : ""}
+                </span>
+              ) : null}
+            </p>
+          </div>
+        </div>
+
+        <ErrorMessage>{chatError}</ErrorMessage>
+        <SuccessMessage>{reportMessage}</SuccessMessage>
+
+        <div className="item-detail-secondary-actions">
+          <button
+            className="text-button report-toggle"
+            type="button"
+            aria-expanded={reportOpen}
+            onClick={() => setReportOpen((prev) => !prev)}
+          >
+            <UiIcon name="flag" />
+            {reportOpen ? "Cancel listing report" : "Report listing"}
+          </button>
+          {reportOpen ? (
+            <form className="listing-report-form" onSubmit={submitReport}>
+              <label>
+                Reason for report
+                <textarea
+                  value={reportReason}
+                  onChange={(event) => setReportReason(event.target.value)}
+                  maxLength="1000"
+                  rows="2"
+                  required
+                  placeholder="Tell moderators what needs review"
+                />
+              </label>
+              <button className="button button-light" type="submit" disabled={sendingReport}>
+                {sendingReport ? "Sending…" : "Send report"}
+              </button>
+              <ErrorMessage>{reportError}</ErrorMessage>
+            </form>
+          ) : null}
+        </div>
+      </div>
+
+      <div className="item-detail-sticky-cta">
+        <button
+          className="button button-dark"
+          type="button"
+          onClick={onMessageOwner}
+          disabled={startingChat}
+          aria-busy={startingChat}
+        >
+          <UiIcon name="chat" />
+          {startingChat ? "Opening chat…" : "Message Owner"}
+        </button>
+      </div>
+    </ModalDialog>
+  );
+}
+
 function ItemCard({ item }) {
   const { user } = useAuth();
   const [chatError, setChatError] = useState("");
@@ -1215,6 +1420,7 @@ function ItemCard({ item }) {
   const [listingReportMessage, setListingReportMessage] = useState("");
   const [reportListingOpen, setReportListingOpen] = useState(false);
   const [guestChatOpen, setGuestChatOpen] = useState(false);
+  const [detailOpen, setDetailOpen] = useState(false);
   const [startingChat, setStartingChat] = useState(false);
   const [sendingReport, setSendingReport] = useState(false);
   const [descriptionExpanded, setDescriptionExpanded] = useState(false);
@@ -1273,18 +1479,31 @@ function ItemCard({ item }) {
     }
   }
 
-
   return (
     <article className="item-card">
       <div className="item-card-top">
         <div className="item-card-tags">
           <span className={`item-type ${item.type}`}>{item.type}</span>
+          <span className="item-category-chip">{item.category}</span>
           {item.status !== "open" ? <span className={`status-badge ${item.status}`}>{itemStatusLabels[item.status] || item.status}</span> : null}
         </div>
-        <span className="item-category">{item.category}</span>
+        <span className="item-time-chip">{formatRelativeTimestamp(item.created_at || item.event_date)}</span>
       </div>
-      <ItemPhoto item={item} />
-      <h2>{item.title}</h2>
+      {item.photo_url ? (
+        <button
+          className="item-photo-button"
+          type="button"
+          onClick={() => setDetailOpen(true)}
+          aria-label={`View details and photo of ${item.title}`}
+        >
+          <img className="item-photo" src={itemPhotoUrl(item.photo_url)} alt={`Photo of ${item.title}`} loading="lazy" />
+        </button>
+      ) : null}
+      <h2>
+        <button className="item-title-trigger" type="button" onClick={() => setDetailOpen(true)}>
+          {item.title}
+        </button>
+      </h2>
       <p className={`item-description${longDescription && !descriptionExpanded ? " clamped" : ""}`}>{item.description}</p>
       {longDescription ? (
         <button className="text-button read-more" type="button" aria-expanded={descriptionExpanded} onClick={() => setDescriptionExpanded((open) => !open)}>
@@ -1298,8 +1517,9 @@ function ItemCard({ item }) {
         </p>
       ) : null}
       <div className="item-footer">
-        <div className="item-actions">
-          <button className="button button-dark" type="button" onClick={beginChat} disabled={startingChat} aria-busy={startingChat}>{startingChat ? "Opening chat…" : "Chat privately"}</button>
+        <div className="item-actions item-actions-split">
+          <button className="button button-light" type="button" onClick={() => setDetailOpen(true)}>View details</button>
+          <button className="button button-dark" type="button" onClick={beginChat} disabled={startingChat} aria-busy={startingChat}>{startingChat ? "Opening…" : "Message Owner"}</button>
         </div>
         <ErrorMessage>{chatError}</ErrorMessage>
         <button className="text-button report-toggle" type="button" aria-expanded={reportListingOpen} onClick={() => setReportListingOpen((open) => !open)}>
@@ -1314,6 +1534,15 @@ function ItemCard({ item }) {
         ) : null}
         <SuccessMessage>{listingReportMessage}</SuccessMessage>
       </div>
+      {detailOpen ? (
+        <ItemDetailModal
+          item={item}
+          onClose={() => setDetailOpen(false)}
+          onMessageOwner={beginChat}
+          startingChat={startingChat}
+          chatError={chatError}
+        />
+      ) : null}
       {guestChatOpen ? (
         <ModalDialog
           ariaLabelledby={`guest-chat-title-${item.id}`}
@@ -1347,6 +1576,18 @@ function BrowsePage() {
   const ownedIds = useOwnedItemIds();
 
   useEffect(() => setSearchValue(query), [query]);
+
+  useEffect(() => {
+    const trimmed = searchValue.trim();
+    if (trimmed === query) return undefined;
+    const timer = window.setTimeout(() => {
+      const next = new URLSearchParams(params);
+      if (!trimmed) next.delete("q");
+      else next.set("q", trimmed);
+      setParams(next, { replace: true });
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [searchValue, query, params, setParams]);
 
   useEffect(() => {
     let active = true;
@@ -1415,6 +1656,29 @@ function BrowsePage() {
           </label>
           <button className="button button-dark" type="submit">Search</button>
         </form>
+        <div className="category-chips-wrap">
+          <div className="category-chips" role="group" aria-label="Filter by category">
+            <button
+              type="button"
+              className={`category-chip${category === "all" ? " active" : ""}`}
+              aria-pressed={category === "all"}
+              onClick={() => setParam("category", "all")}
+            >
+              All categories
+            </button>
+            {categories.map((name) => (
+              <button
+                key={name}
+                type="button"
+                className={`category-chip${category === name ? " active" : ""}`}
+                aria-pressed={category === name}
+                onClick={() => setParam("category", name)}
+              >
+                {name}
+              </button>
+            ))}
+          </div>
+        </div>
         <div className="browse-filter-grid">
           <label>
             <span>Item type</span>
@@ -1422,13 +1686,6 @@ function BrowsePage() {
               <option value="all">All items</option>
               <option value="lost">Lost items</option>
               <option value="found">Found items</option>
-            </select>
-          </label>
-          <label>
-            <span>Category</span>
-            <select aria-label="Filter by category" value={category} onChange={(event) => setParam("category", event.target.value)}>
-              <option value="all">All categories</option>
-              {categories.map((name) => <option key={name} value={name}>{name}</option>)}
             </select>
           </label>
           <label>
@@ -2079,6 +2336,7 @@ function ManagePage() {
 }
 
 function ChatConversation({ conversation, onChanged, relatedChatCount = 1 }) {
+  const { user } = useAuth();
   const [messages, setMessages] = useState([]);
   const messagesEndRef = useRef(null);
   const shouldScrollToLatest = useRef(true);
@@ -2366,6 +2624,21 @@ function ChatConversation({ conversation, onChanged, relatedChatCount = 1 }) {
             <ConversationOptionsIcon />
           </button>
         </header>
+        {conversation.status === "reported" ? (
+          <div className="chat-moderation-banner" role="status">
+            <UiIcon name="alert" />
+            <div>
+              <b>Pending Moderation</b>
+              <span>This conversation has been reported and is awaiting moderator review.</span>
+            </div>
+          </div>
+        ) : null}
+        {!user ? (
+          <div className="guest-session-banner" role="note">
+            <span>You’re chatting as a guest. Access is saved only in this browser.</span>
+            <Link className="text-link" to="/sign-in">Sign in to keep chats</Link>
+          </div>
+        ) : null}
         {conversation.item_status === "resolved" ? (
           <div className="chat-resolved-banner" role="status">
             <div>
@@ -2590,6 +2863,7 @@ function ChatConversation({ conversation, onChanged, relatedChatCount = 1 }) {
 }
 
 function ChatsPage() {
+  const { user } = useAuth();
   const [params] = useSearchParams();
   const selectedId = params.get("conversation");
   const [conversations, setConversations] = useState([]);
@@ -2665,6 +2939,15 @@ function ChatsPage() {
       <PageIntro label="Private conversations" description="Chats are private between the listing owner and the interested person. Moderators can access a conversation only after it is reported.">
         Your Chats
       </PageIntro>
+      {!user ? (
+        <div className="guest-session-banner guest-session-banner-card" role="note">
+          <div>
+            <b>Guest chat session</b>
+            <span>Guest chats are saved in this browser only and may be lost if you clear site data or switch devices.</span>
+          </div>
+          <Link className="button button-light" to="/sign-in">Sign in</Link>
+        </div>
+      ) : null}
       <ErrorMessage>{error}</ErrorMessage>
       {loading ? <p className="empty-state">Loading your chats…</p> : null}
       {!loading && !conversations.length ? <div className="empty-state"><b>No conversations yet.</b><Link className="text-link" to="/browse">Browse listings <ArrowIcon /></Link></div> : null}
@@ -2738,7 +3021,6 @@ function ListingModerationCard({ item, onChanged }) {
   const [reason, setReason] = useState("");
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
-  const [editing, setEditing] = useState(false);
   const [message, setMessage] = useState("");
   const [pendingAction, setPendingAction] = useState(null);
   const actions = item.moderation_status === "pending_review"
@@ -2748,7 +3030,6 @@ function ListingModerationCard({ item, onChanged }) {
       : item.moderation_status === "rejected" || item.moderation_status === "hidden"
         ? [["approve", "Approve and publish"]]
         : [];
-  const canEdit = item.status !== "resolved" && item.moderation_status !== "removed";
   const reasonPrompts = {
     hide: { question: "Why are you hiding this listing?", confirm: "Hide listing" },
     reject: { question: "Why are you disapproving this listing?", confirm: "Disapprove listing" },
@@ -2778,32 +3059,6 @@ function ListingModerationCard({ item, onChanged }) {
     }
   }
 
-  async function submitEdit(event) {
-    event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    setSaving(true);
-    setError("");
-    try {
-      await apiRequest(`/staff/items/${item.id}`, {
-        method: "PATCH",
-        body: JSON.stringify({
-          title: form.get("title"),
-          description: form.get("description"),
-          category: form.get("category"),
-          location: form.get("location"),
-          eventDate: form.get("eventDate"),
-          publicContact: form.get("publicContact"),
-        }),
-      });
-      setEditing(false);
-      onChanged();
-    } catch (requestError) {
-      setError(requestError.message);
-    } finally {
-      setSaving(false);
-    }
-  }
-
   return (
     <article className="managed-card moderation-card">
       <div className="managed-heading">
@@ -2822,12 +3077,6 @@ function ListingModerationCard({ item, onChanged }) {
       {item.moderation_reason ? <p className="form-message error-message">Reason recorded for the current status: {item.moderation_reason}</p> : null}
       <div className="staff-actions" role="group" aria-label="Listing actions">
         <div className="staff-action-bar">
-          {canEdit ? (
-            <button className="button button-light staff-action" type="button" disabled={saving} aria-expanded={editing} onClick={() => { setEditing((current) => !current); setError(""); }}>
-              <UiIcon name={editing ? "close" : "edit"} />
-              {editing ? "Cancel edit" : "Edit listing"}
-            </button>
-          ) : null}
           {actions.map(([action, label]) => (
             <button
               className={`button staff-action ${action === "approve" ? "button-dark" : "button-light staff-action-caution"}`}
@@ -2846,7 +3095,6 @@ function ListingModerationCard({ item, onChanged }) {
             </button>
           ))}
         </div>
-        {!canEdit ? <p className="staff-action-hint">{item.status === "resolved" ? "Resolved listings can’t be edited." : "Removed listings can’t be edited."}</p> : null}
         {pendingAction ? (
           <form className="staff-reason-form" onSubmit={(event) => { event.preventDefault(); moderate(pendingAction); }}>
             <label>
@@ -2861,25 +3109,6 @@ function ListingModerationCard({ item, onChanged }) {
           </form>
         ) : null}
       </div>
-      {editing ? (
-        <form className="feature-form edit-report-form" onSubmit={submitEdit}>
-          <label>Item name<input name="title" required maxLength="120" defaultValue={item.title} /></label>
-          <label>Description<textarea name="description" rows="4" required maxLength="2000" defaultValue={item.description} /></label>
-          <label>Category
-            <select name="category" required defaultValue={item.category}>
-              {categories.map((category) => <option key={category}>{category}</option>)}
-            </select>
-          </label>
-          <label>Location<input name="location" required maxLength="160" defaultValue={item.location} /></label>
-          <label>Date<input name="eventDate" type="date" required defaultValue={String(item.event_date).slice(0, 10)} /></label>
-          <label>Public contact method<input name="publicContact" maxLength="254" defaultValue={item.public_contact || ""} /></label>
-          <p className="edit-report-note">This updates the listing immediately and replaces any pending owner edit.</p>
-          <div className="edit-report-actions">
-            <button className="button button-light" type="button" disabled={saving} onClick={() => setEditing(false)}>Cancel</button>
-            <button className="button button-dark" type="submit" disabled={saving}>{saving ? "Saving…" : "Save listing"}</button>
-          </div>
-        </form>
-      ) : null}
       <ErrorMessage>{error}</ErrorMessage>
       <SuccessMessage>{message}</SuccessMessage>
     </article>
@@ -2890,15 +3119,23 @@ function RevisionModerationCard({ revision, onChanged }) {
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState("");
+  const [rejectOpen, setRejectOpen] = useState(false);
+  const [reason, setReason] = useState("");
 
   async function moderate(action) {
+    if (action === "reject" && !reason.trim()) {
+      setError("Enter a reason for rejecting this edit.");
+      return;
+    }
     setSaving(true);
     setError("");
     try {
       await apiRequest(`/staff/revisions/${revision.id}/moderation`, {
         method: "PATCH",
-        body: JSON.stringify({ action }),
+        body: JSON.stringify({ action, reason: action === "reject" ? reason.trim() : undefined }),
       });
+      setReason("");
+      setRejectOpen(false);
       const nextMessage = `Edit ${action === "approve" ? "approved" : "rejected"}.`;
       setMessage(nextMessage);
       onChanged(nextMessage);
@@ -2923,13 +3160,36 @@ function RevisionModerationCard({ revision, onChanged }) {
       <ModerationAccountDetails profile={revision.ownerProfile} label="Listing owner" />
       {revision.owner_uid ? <p className="private-contact">Account ID: <code>{revision.owner_uid}</code></p> : null}
       <div className="staff-actions">
-        <p className="staff-action-hint">Approving publishes these changes to the live listing.</p>
+        <p className="staff-action-hint">Approving publishes these changes to the live listing. Rejecting keeps the current listing unchanged.</p>
         <div className="staff-action-bar">
           <button className="button button-dark staff-action" type="button" disabled={saving} onClick={() => moderate("approve")}>
             <UiIcon name="check" />
-            {saving ? "Approving…" : "Approve edit"}
+            {saving && !rejectOpen ? "Approving…" : "Approve edit"}
+          </button>
+          <button
+            className="button button-light staff-action staff-action-caution"
+            type="button"
+            disabled={saving}
+            aria-expanded={rejectOpen}
+            onClick={() => { setError(""); setRejectOpen((open) => !open); }}
+          >
+            <UiIcon name="block" />
+            Reject edit
           </button>
         </div>
+        {rejectOpen ? (
+          <form className="staff-reason-form" onSubmit={(event) => { event.preventDefault(); moderate("reject"); }}>
+            <label>
+              <span>Why are you rejecting this edit?</span>
+              <textarea value={reason} onChange={(event) => setReason(event.target.value)} maxLength="1000" rows="3" required autoFocus />
+              <small>Required. Shown to the listing owner so they know what to update. {reason.length}/1000</small>
+            </label>
+            <div className="edit-report-actions">
+              <button className="button button-light" type="button" disabled={saving} onClick={() => { setRejectOpen(false); setReason(""); setError(""); }}>Cancel</button>
+              <button className="button button-dark" type="submit" disabled={saving || !reason.trim()}>{saving ? "Rejecting…" : "Confirm rejection"}</button>
+            </div>
+          </form>
+        ) : null}
       </div>
       <ErrorMessage>{error}</ErrorMessage>
       <SuccessMessage>{message}</SuccessMessage>
@@ -3149,31 +3409,31 @@ function StaffDashboardPage() {
   const dashboardTiles = [
     {
       key: "listings",
-      label: "Pending listings",
+      label: "Pending Items",
       count: summary.pendingListings,
       description: "New reports waiting for approval",
-      icon: "✓",
+      icon: "check",
     },
     {
       key: "edits",
-      label: "Pending edits",
+      label: "Pending Revisions",
       count: summary.pendingEdits,
       description: "Owner changes awaiting review",
-      icon: "✎",
+      icon: "edit",
     },
     {
       key: "listingReports",
-      label: "Listing reports",
+      label: "Listing Reports",
       count: summary.listingReports,
       description: "Reported listings to investigate",
-      icon: "!",
+      icon: "flag",
     },
     {
       key: "chats",
-      label: "Reported chats",
+      label: "Chat Reports",
       count: summary.chatReports,
       description: "Conversations needing attention",
-      icon: "●",
+      icon: "chats",
     },
   ];
 
@@ -3199,7 +3459,7 @@ function StaffDashboardPage() {
             key={tile.key}
             onClick={() => setTab(tile.key)}
           >
-            <span className="admin-tile-icon" aria-hidden="true">{tile.icon}</span>
+            <span className="admin-tile-icon" aria-hidden="true"><UiIcon name={tile.icon} /></span>
             <span className="admin-tile-content">
               <span className="admin-tile-label">{tile.label}</span>
               <strong>{tile.count}</strong>
@@ -3283,6 +3543,8 @@ function NotFoundPage() {
 export default function App() {
   const location = useLocation();
   const isFullScreenChat = location.pathname === "/chats" && new URLSearchParams(location.search).has("conversation");
+  const showMobileFab = !isFullScreenChat && !["/report", "/sign-in", "/staff"].includes(location.pathname);
+  const { unreadChatCount, chatNotification, dismissChatNotification } = useUnreadChatCount();
 
   useEffect(() => {
     if (!isFullScreenChat) return undefined;
@@ -3374,7 +3636,13 @@ export default function App() {
 
   return (
     <>
-      {!isFullScreenChat ? <Header /> : null}
+      {!isFullScreenChat ? (
+        <Header
+          unreadChatCount={unreadChatCount}
+          chatNotification={chatNotification}
+          dismissChatNotification={dismissChatNotification}
+        />
+      ) : null}
       <Routes>
         <Route path="/" element={<BrowsePage />} />
         <Route path="/browse" element={<BrowsePage />} />
@@ -3386,6 +3654,13 @@ export default function App() {
         <Route path="/staff" element={<StaffDashboardPage />} />
         <Route path="*" element={<NotFoundPage />} />
       </Routes>
+      {showMobileFab ? (
+        <Link className="mobile-fab" to="/report?type=lost" aria-label="Report Item">
+          <UiIcon name="plus" />
+          <span>Report Item</span>
+        </Link>
+      ) : null}
+      {!isFullScreenChat ? <MobileBottomNav unreadChatCount={unreadChatCount} /> : null}
       {!isFullScreenChat ? <Footer /> : null}
     </>
   );
